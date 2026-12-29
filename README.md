@@ -1,70 +1,91 @@
 # Yomu — lecteur de mangas et webtoons (Android)
 
-Appli Android inspirée de Tachiyomi, écrite en Kotlin + Jetpack Compose.
+Appli Android légère inspirée de Tachiyomi, écrite en Kotlin + Jetpack Compose.
+Android 8.0 minimum.
+
+## Installer l'appli
+
+1. Sur ton téléphone, ouvre <https://github.com/Kruikruik/Yomu/releases/latest>.
+2. Télécharge **Yomu.apk** et autorise l'installation depuis ton navigateur si Android le demande.
+
+Ensuite, **Plus → Mettre à jour l'appli** installe la dernière version publiée, sans perdre ta bibliothèque.
 
 ## Ce que fait l'appli
 
-**v2** : onglets Nouveautés et Historique, téléchargements hors-ligne, tri/filtre/recherche
-dans la bibliothèque, sélection multiple des chapitres (appui long), vérification automatique
-des nouveaux chapitres avec notification, sauvegarde/restauration, et bouton
-**Plus → Mettre à jour l'appli** qui installe la dernière version publiée sur GitHub.
+### Bibliothèque et suivi
+- Catégories, statuts de lecture (en cours, à lire, terminé, en pause, abandonné), notes et statistiques.
+- Tri, filtres et recherche ; sélection de plusieurs chapitres par appui long.
+- Onglets Nouveautés et Historique, reprise à la page où tu t'étais arrêté.
+- Vérification automatique des nouveaux chapitres, avec notification (toutes les 12 h par défaut).
 
-- **Explorer** : séries populaires, récentes, recherche par titre (source : MangaDex, en anglais).
-- **Fiche série** : couverture, auteur, statut, genres, résumé, liste des chapitres, bouton « Commencer / Continuer ».
-- **Bibliothèque** : ajoute tes séries avec ♥, nombre de chapitres non lus, bouton ⟳ pour chercher les nouveaux chapitres.
-- **Lecteur** (3 modes, changeables par série via ⚙) :
-  - Webtoon : défilement vertical continu, zoom à deux doigts ou double-tap ;
-  - Manga : pages de droite à gauche ;
-  - Pages : de gauche à droite.
-  - Toucher le centre = afficher le menu ; bords gauche/droit = page précédente/suivante (modes pages).
-  - Barre pour sauter à une page, boutons chapitre précédent/suivant, préchargement des pages.
-- Reprise automatique à la page où tu t'étais arrêté ; un chapitre est marqué lu quand tu arrives à la fin.
-- Économiseur de données, cache d'images de 512 Mo (vidable dans Réglages).
+### Lecteur
+- 3 modes, changeables par série avec ⚙ :
+  - **Webtoon** (par défaut) : de haut en bas, avec passage automatique au chapitre suivant ;
+  - **Manga** : pages de droite à gauche ;
+  - **Pages** : de gauche à droite.
+- Touches de volume, défilement automatique, luminosité, marges sur les côtés et recadrage des bords blancs.
 
-Android 8.0 minimum.
+### Sources
+- Intégrées : MangaDex et Webtoon (en anglais), et les fichiers du téléphone
+  (`Dossier / Série / Chapitre`, en dossier d'images ou `.cbz`).
+- **Dépôts et extensions Tachiyomi/Mihon** : dans **Plus → Dépôts & Extensions**, ajoute l'adresse
+  d'un dépôt (`…/index.min.json`), puis installe ses extensions. Certains dépôts réservent l'accès à Mihon.
+- **Extensions JSON** : à écrire ou importer soi-même, voir [docs/extensions.md](docs/extensions.md).
+- Navigateur intégré, avec favoris et cookies conservés.
 
-## Obtenir l'APK (sans rien installer sur ton PC)
+Aucune extension ni aucun dépôt d'extensions n'est préinstallé.
 
-1. Crée un dépôt **vide** sur GitHub, par exemple `yomu`.
-2. Envoie ce dossier dedans (depuis ton PC, dans le dossier `Yomu`) :
-   ```bash
-   git init
-   git add .
-   git commit -m "Yomu v1"
-   git branch -M main
-   git remote add origin https://github.com/TON_PSEUDO/yomu.git
-   git push -u origin main
-   ```
-3. Va dans l'onglet **Actions** du dépôt : la compilation démarre toute seule (4 à 6 min).
-4. Une fois terminée, ouvre sur ton téléphone :
-   `https://github.com/TON_PSEUDO/yomu/releases/latest`
-   et télécharge **Yomu.apk**. Autorise l'installation depuis ton navigateur si Android le demande.
+### Téléchargements
+- Lecture hors-ligne, file d'attente en arrière-plan.
+- En option : téléchargement automatique des nouveaux chapitres et suppression après lecture.
 
-Chaque `git push` recompile l'appli. Comme la clé de signature est fixe (`app/yomu.keystore`),
-la nouvelle version s'installe par-dessus l'ancienne sans perdre ta bibliothèque.
+### Imports et sauvegardes
+- Imports : sauvegarde Tachiyomi/Mihon (`.tachibk`), MyAnimeList (`.xml`), liste Kenmei/CSV,
+  liste AniList publique, ou simple liste de titres.
+- Les séries introuvables restent dans la liste « À retrouver », avec leur progression.
+- Export et restauration à la main, ou sauvegarde automatique chaque jour dans un dossier choisi.
 
-> Le dépôt peut être privé : le lien Releases marchera tant que tu es connecté à GitHub sur ton téléphone.
+### En cas de problème
+**Plus → Diagnostic → Journal des erreurs** permet de copier les erreurs enregistrées.
 
-## Compiler sur ton PC (optionnel)
+## Développement
 
-Avec Android Studio : *Open* → dossier `Yomu` → *Build > Build APK(s)*.
-Ou en ligne de commande (JDK 17 + SDK Android installés) : `./gradlew assembleDebug`
-→ l'APK sort dans `app/build/outputs/apk/debug/`.
+Chaque push sur `main` compile et **publie** l'APK, que l'appli propose ensuite en mise à jour.
+Travaille donc sur une autre branche : GitHub y vérifie seulement la compilation, sans rien publier.
 
-## Ajouter une source
+La clé de signature (`app/yomu.keystore`) doit rester la même, sinon les mises à jour
+ne s'installent plus par-dessus l'appli existante.
+
+Compiler sur ton PC (facultatif, avec JDK 17 et le SDK Android) :
+
+```powershell
+.\gradlew.bat assembleRelease
+```
+
+L'APK sort dans `app/build/outputs/apk/release/`.
+
+### Ajouter une source intégrée
 
 1. Crée une classe dans `app/src/main/java/com/yomu/reader/source/` qui implémente l'interface `Source`
-   (`popular`, `latest`, `search`, `details`, `chapters`, `pages`). `MangaDexSource.kt` sert d'exemple.
-2. Ajoute-la dans la liste `SourceManager.all` (fichier `Source.kt`).
+   (`MangaDexSource.kt` sert d'exemple).
+2. Ajoute-la à la liste `builtin` de `SourceManager`, dans `Source.kt`.
 
-## Structure
+Pour un site simple, une extension JSON suffit souvent, sans toucher au code.
+
+### Structure
 
 ```
-app/src/main/java/com/yomu/reader/
-├── MainActivity.kt / YomuApplication.kt   démarrage, cache d'images
-├── model/      Manga, Chapter
-├── net/        client HTTP
-├── source/     interface Source + MangaDex
-├── data/       bibliothèque, progression, réglages (fichier JSON local)
-└── ui/         écrans : Bibliothèque, Explorer, Fiche, Lecteur, Réglages
+app/src/main/java/
+├── com/yomu/reader/
+│   ├── MainActivity.kt / YomuApplication.kt   démarrage, cache d'images
+│   ├── model/       modèles (série, chapitre)
+│   ├── net/         client HTTP, cookies
+│   ├── source/      interface Source + sources intégrées
+│   ├── extension/   extensions JSON
+│   ├── tachi/       dépôts et extensions Tachiyomi/Mihon
+│   ├── data/        bibliothèque, téléchargements, imports, sauvegardes, réglages
+│   └── ui/          écrans
+└── eu/kanade/tachiyomi/, mihon/, tachiyomi/   API reprise de Mihon (Apache 2.0)
 ```
+
+Les règles pour les IA de code sont dans [AGENTS.md](AGENTS.md).
