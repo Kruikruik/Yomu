@@ -73,7 +73,8 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.8.5")
 
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    // 5.3.2 : dernière version compatible avec compileSdk 35.
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
     // Analyse HTML + sélecteurs CSS pour les extensions JSON.
     implementation("org.jsoup:jsoup:1.23.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
@@ -82,6 +83,11 @@ dependencies {
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.12.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.12.0")
+    // Toutes les extensions keiyoushi récentes en ont besoin pour se charger.
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.3.2")
     implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.documentfile:documentfile:1.0.1")

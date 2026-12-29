@@ -280,7 +280,7 @@ private fun AvailableTab(
 ) {
     if (!hasRepos) {
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Aucun dépôt. Ajoute l'adresse d'un dépôt (lien index.min.json) pour voir ses extensions.")
+            Text("Aucun dépôt. Ajoute l'adresse d'un dépôt (lien index.pb ou index.min.json) pour voir ses extensions.")
             Button(onClick = onGoToRepos) { Text("Ajouter un dépôt") }
         }
         return
@@ -405,7 +405,7 @@ private fun ReposTab(onAdded: () -> Unit, onMessage: (String) -> Unit) {
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Adresse du dépôt (…/index.min.json)") },
+                    label = { Text("Adresse du dépôt (…/index.pb ou index.min.json)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { add() }),

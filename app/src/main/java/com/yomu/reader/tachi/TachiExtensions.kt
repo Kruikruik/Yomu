@@ -33,13 +33,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import eu.kanade.tachiyomi.source.Source as TachiApiSource
 
-/** Un dépôt ajouté par l'utilisateur (format « index.min.json » + « repo.json » de Tachiyomi/Mihon). */
+/** Un dépôt ajouté par l'utilisateur (formats « index.pb » et « index.min.json » de Tachiyomi/Mihon). */
 data class TachiRepo(
     val baseUrl: String,
     val name: String,
     val website: String?,
     /** Empreinte SHA-256 de la clé qui signe les extensions du dépôt (null si le dépôt n'en publie pas). */
     val fingerprint: String?,
+    /** Adresse de l'index au nouveau format (index.pb). null = ancien format, « index.min.json ». */
+    val indexUrl: String? = null,
 )
 
 /** Une extension proposée par un dépôt. */
@@ -147,24 +149,63 @@ object TachiExtensions {
     // =================================================================== dépôts
 
     /**
-     * Ajoute un dépôt. Accepte l'adresse de « index.min.json », de « repo.json » ou du dossier.
-     * Lève une exception lisible si le dépôt est introuvable ou invalide.
+     * Ajoute un dépôt. Accepte l'adresse de son index (« index.pb », « index.json », « index.min.json »),
+     * de « repo.json » ou du dossier. Lève une exception lisible si le dépôt est introuvable ou invalide.
      */
     suspend fun addRepo(input: String): TachiRepo = withContext(Dispatchers.IO) {
-        val base = normalizeRepoUrl(input) ?: throw IOException("Adresse invalide : colle le lien qui finit par index.min.json")
-        // Vérifie que l'index existe et se lit.
-        val index = fetchText("$base/index.min.json")
-        runCatching { JSONArray(index) }.getOrElse { throw IOException("index.min.json n'est pas un index d'extensions valide") }
-        val meta = runCatching { JSONObject(fetchText("$base/repo.json")).optJSONObject("meta") }.getOrNull()
-        val repo = TachiRepo(
-            baseUrl = base,
-            name = meta?.optString("name")?.ifBlank { null } ?: base.toHttpUrlOrNull()?.host ?: base,
-            website = meta?.optString("website")?.ifBlank { null },
-            fingerprint = meta?.optString("signingKeyFingerprint")?.ifBlank { null }?.lowercase(),
-        )
+        val url = normalizeUrl(input) ?: throw IOException("Adresse invalide : colle le lien qui finit par index.pb ou index.min.json")
+        val isFile = url.endsWith(".pb") || url.endsWith(".json")
+        val base = if (isFile) url.substringBeforeLast('/') else url
+        // Le lien donné d'abord, puis les noms habituels : un dépôt a pu passer de l'ancien format au nouveau.
+        val candidates = (listOfNotNull(url.takeIf { isFile && !it.endsWith("/repo.json") }) +
+            listOf("$base/index.min.json", "$base/index.pb")).distinct()
+        var firstError: Exception? = null
+        val repo = candidates.firstNotNullOfOrNull { candidate ->
+            try {
+                readRepo(base, candidate)
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e
+                null
+            }
+        } ?: throw firstError ?: IOException("Dépôt introuvable")
         _repos.update { list -> list.filterNot { it.baseUrl == repo.baseUrl } + repo }
         writeState()
         repo
+    }
+
+    private fun readRepo(base: String, indexUrl: String): TachiRepo {
+        val hostName = base.toHttpUrlOrNull()?.host ?: base
+        val (finalUrl, index) = fetchIndex(indexUrl)
+        if (index is ExtensionIndex.Store) {
+            return TachiRepo(
+                baseUrl = base,
+                name = index.name.ifBlank { hostName },
+                website = index.website,
+                fingerprint = index.signingKey?.lowercase(),
+                indexUrl = finalUrl,
+            )
+        }
+        val info = runCatching { JSONObject(String(fetchBytes("$base/repo.json"))) }.getOrNull()
+        // Le dépôt publie aussi un index au nouveau format : on le préfère.
+        info?.optString("index_v2")?.takeIf { it.startsWith("http") }?.let { v2 ->
+            runCatching { readRepo(base, v2) }.getOrNull()?.let { return it }
+        }
+        val meta = info?.optJSONObject("meta")
+        return TachiRepo(
+            baseUrl = base,
+            name = meta?.optString("name")?.ifBlank { null } ?: hostName,
+            website = meta?.optString("website")?.ifBlank { null },
+            fingerprint = meta?.optString("signingKeyFingerprint")?.ifBlank { null }?.lowercase(),
+        )
+    }
+
+    /** Lit un index, en suivant au plus une redirection vers le nouveau format. Renvoie aussi son adresse finale. */
+    private fun fetchIndex(url: String): Pair<String, ExtensionIndex> {
+        val index = ExtensionIndex.parse(fetchBytes(url))
+        if (index !is ExtensionIndex.Redirect) return url to index
+        val target = ExtensionIndex.parse(fetchBytes(index.url))
+        if (target is ExtensionIndex.Redirect) throw IOException("L'index du dépôt renvoie en boucle vers un autre")
+        return index.url to target
     }
 
     fun removeRepo(baseUrl: String) {
@@ -177,7 +218,7 @@ object TachiExtensions {
         val errors = ArrayList<String>()
         val all = _repos.value.flatMap { repo ->
             try {
-                parseIndex(repo, fetchText("${repo.baseUrl}/index.min.json"))
+                fetchExtensions(repo)
             } catch (e: Exception) {
                 errors += "${repo.name} : ${e.message ?: e.toString()}"
                 emptyList()
@@ -186,8 +227,34 @@ object TachiExtensions {
         all.sortedWith(compareBy({ it.lang }, { it.name.lowercase() })) to errors
     }
 
-    private fun parseIndex(repo: TachiRepo, text: String): List<AvailableExtension> {
-        val arr = JSONArray(text)
+    private fun fetchExtensions(repo: TachiRepo): List<AvailableExtension> {
+        val (_, index) = fetchIndex(repo.indexUrl ?: "${repo.baseUrl}/index.min.json")
+        return when (index) {
+            is ExtensionIndex.Legacy -> legacyExtensions(repo, index.extensions)
+            is ExtensionIndex.Store -> {
+                val entries = index.extensions
+                    ?: index.extensionListUrl?.let { ExtensionIndex.parseList(fetchBytes(it)) }.orEmpty()
+                entries.map { e ->
+                    AvailableExtension(
+                        name = e.name,
+                        pkgName = e.pkgName,
+                        versionName = e.versionName,
+                        versionCode = e.versionCode,
+                        libVersion = e.libVersion.toDoubleOrNull(),
+                        lang = e.langs.singleOrNull() ?: "all",
+                        nsfw = e.nsfw,
+                        apkUrl = e.apkUrl,
+                        iconUrl = e.iconUrl,
+                        repo = repo,
+                        sourceNames = e.sourceNames,
+                    )
+                }.distinctBy { it.pkgName }
+            }
+            is ExtensionIndex.Redirect -> emptyList()
+        }
+    }
+
+    private fun legacyExtensions(repo: TachiRepo, arr: JSONArray): List<AvailableExtension> {
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             val pkg = o.optString("pkg").ifBlank { return@mapNotNull null }
@@ -212,20 +279,19 @@ object TachiExtensions {
         }
     }
 
-    private fun normalizeRepoUrl(input: String): String? {
+    private fun normalizeUrl(input: String): String? {
         var s = input.trim().trimEnd('/')
         if (s.isEmpty()) return null
         if (!s.startsWith("http://") && !s.startsWith("https://")) s = "https://$s"
-        s = s.removeSuffix("/index.min.json").removeSuffix("/index.json").removeSuffix("/repo.json")
         val url = s.toHttpUrlOrNull() ?: return null
         return url.toString().trimEnd('/')
     }
 
-    private fun fetchText(url: String): String {
+    private fun fetchBytes(url: String): ByteArray {
         val request = Request.Builder().url(url).build()
         Http.client.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} sur $url")
-            return resp.body.string()
+            return resp.body.bytes()
         }
     }
 
@@ -377,7 +443,7 @@ object TachiExtensions {
             return failed("Erreur au chargement : ${root::class.simpleName}: ${root.message}")
         }
 
-        val catalogues = tachiSources.filterIsInstance<CatalogueSource>().map { TachiSource(it, pkg) }
+        val catalogues = tachiSources.filterIsInstance<CatalogueSource>().map { TachiSource(it, pkg, File(app.filesDir, "tachi-memo")) }
         val langs = catalogues.map { it.lang }.toSet()
         return InstalledTachiExtension(
             pkgName = pkg,
@@ -433,6 +499,7 @@ object TachiExtensions {
                     name = r.optString("name"),
                     website = r.optString("website").ifBlank { null },
                     fingerprint = r.optString("fingerprint").ifBlank { null },
+                    indexUrl = r.optString("indexUrl").ifBlank { null },
                 )
             }.filter { it.baseUrl.isNotBlank() }
             val t = o.optJSONArray("trusted") ?: JSONArray()
@@ -449,7 +516,8 @@ object TachiExtensions {
                             .put("baseUrl", r.baseUrl)
                             .put("name", r.name)
                             .put("website", r.website ?: "")
-                            .put("fingerprint", r.fingerprint ?: ""),
+                            .put("fingerprint", r.fingerprint ?: "")
+                            .put("indexUrl", r.indexUrl ?: ""),
                     )
                 }
             })
