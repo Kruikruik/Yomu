@@ -1,6 +1,5 @@
 package com.yomu.reader.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +21,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -57,7 +54,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.yomu.reader.source.langName
 import com.yomu.reader.tachi.AvailableExtension
 import com.yomu.reader.tachi.InstallResult
 import com.yomu.reader.tachi.InstalledTachiExtension
@@ -241,12 +237,14 @@ private fun InstalledTab(
                         Text(
                             listOfNotNull(
                                 "v${ext.versionName}",
-                                langName(ext.lang).takeIf { ext.lang.isNotBlank() },
                                 "18+".takeIf { ext.nsfw },
-                                "${ext.sources.size} source(s)".takeIf { ext.sources.size > 1 },
+                                "${ext.englishSources.size} sources".takeIf { ext.englishSources.size > 1 },
                             ).joinToString(" • "),
                         )
                         ext.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (ext.error == null && ext.englishSources.isEmpty()) {
+                            Text("Pas de source en anglais : masquée dans Explorer")
+                        }
                     }
                 },
                 leadingContent = { ExtIcon(available.firstOrNull { it.pkgName == ext.pkgName }?.iconUrl) },
@@ -291,14 +289,10 @@ private fun AvailableTab(
     }
 
     var query by rememberSaveable { mutableStateOf("") }
-    var lang by rememberSaveable { mutableStateOf("") }
     var showNsfw by rememberSaveable { mutableStateOf(false) }
-    var langMenu by remember { mutableStateOf(false) }
-    val langs = remember(available) { available.map { it.lang }.distinct().sorted() }
-    val filtered = remember(available, query, lang, showNsfw) {
+    val filtered = remember(available, query, showNsfw) {
         available.filter { e ->
-            (showNsfw || !e.nsfw) &&
-                (lang.isEmpty() || e.lang == lang) &&
+            e.english && (showNsfw || !e.nsfw) &&
                 (query.isBlank() || e.name.contains(query, true) || e.sourceNames.any { it.contains(query, true) })
         }
     }
@@ -319,24 +313,11 @@ private fun AvailableTab(
                 Modifier.padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box {
-                    FilterChip(
-                        selected = lang.isNotEmpty(),
-                        onClick = { langMenu = true },
-                        label = { Text(if (lang.isEmpty()) "Toutes les langues" else langName(lang)) },
-                    )
-                    DropdownMenu(expanded = langMenu, onDismissRequest = { langMenu = false }) {
-                        DropdownMenuItem(text = { Text("Toutes les langues") }, onClick = { lang = ""; langMenu = false })
-                        langs.forEach { l ->
-                            DropdownMenuItem(text = { Text(langName(l)) }, onClick = { lang = l; langMenu = false })
-                        }
-                    }
-                }
                 FilterChip(selected = showNsfw, onClick = { showNsfw = !showNsfw }, label = { Text("18+") })
             }
             errors.forEach { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
             Text(
-                "${filtered.size} extension(s)",
+                "${filtered.size} extension(s) en anglais",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -349,7 +330,7 @@ private fun AvailableTab(
                 headlineContent = { Text(ext.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
                     Text(
-                        listOfNotNull("v${ext.versionName}", langName(ext.lang), "18+".takeIf { ext.nsfw }, ext.repo.name)
+                        listOfNotNull("v${ext.versionName}", "18+".takeIf { ext.nsfw }, ext.repo.name)
                             .joinToString(" • "),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,

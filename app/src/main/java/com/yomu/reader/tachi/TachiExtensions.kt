@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
 import com.yomu.reader.data.CrashLog
 import com.yomu.reader.net.Http
+import com.yomu.reader.source.READING_LANG
 import com.yomu.reader.source.Source
 import com.yomu.reader.source.inBackground
 import dalvik.system.DelegateLastClassLoader
@@ -52,6 +53,8 @@ data class AvailableExtension(
     val versionCode: Long,
     val libVersion: Double?,
     val lang: String,
+    /** Propose au moins une source en anglais. */
+    val english: Boolean,
     val nsfw: Boolean,
     val apkUrl: String,
     val iconUrl: String,
@@ -71,7 +74,10 @@ data class InstalledTachiExtension(
     val sources: List<TachiSource>,
     /** Raison pour laquelle l'extension ne fonctionne pas (null = chargée). */
     val error: String?,
-)
+) {
+    /** Une extension multilingue crée une source par langue : on ne montre que l'anglais. */
+    val englishSources: List<TachiSource> get() = sources.filter { it.lang == READING_LANG }
+}
 
 /** Résultat d'une installation. */
 sealed interface InstallResult {
@@ -134,9 +140,10 @@ object TachiExtensions {
 
     // =================================================================== sources
 
-    /** Sources de toutes les extensions chargées. */
-    fun sources(): List<Source> = _installed.value.flatMap { ext -> ext.sources.map { it.inBackground() } }
+    /** Sources en anglais de toutes les extensions chargées. */
+    fun sources(): List<Source> = _installed.value.flatMap { ext -> ext.englishSources.map { it.inBackground() } }
 
+    /** Toutes langues confondues, pour qu'une série déjà dans la bibliothèque reste lisible. */
     fun sourceById(id: String): Source? = tachiSource(id)?.inBackground()
 
     /** Attend (3 s max) le chargement initial, pour que la bibliothèque retrouve ses sources au démarrage. */
@@ -242,6 +249,7 @@ object TachiExtensions {
                         versionCode = e.versionCode,
                         libVersion = e.libVersion.toDoubleOrNull(),
                         lang = e.langs.singleOrNull() ?: "all",
+                        english = READING_LANG in e.langs,
                         nsfw = e.nsfw,
                         apkUrl = e.apkUrl,
                         iconUrl = e.iconUrl,
@@ -261,13 +269,16 @@ object TachiExtensions {
             val apk = o.optString("apk").ifBlank { return@mapNotNull null }
             val version = o.optString("version")
             val sources = o.optJSONArray("sources")
+            val lang = o.optString("lang")
             AvailableExtension(
                 name = o.optString("name").substringAfter("Tachiyomi: "),
                 pkgName = pkg,
                 versionName = version,
                 versionCode = o.optLong("code"),
                 libVersion = version.substringBeforeLast('.').toDoubleOrNull(),
-                lang = o.optString("lang"),
+                lang = lang,
+                english = lang == READING_LANG || sources != null &&
+                    (0 until sources.length()).any { sources.optJSONObject(it)?.optString("lang") == READING_LANG },
                 nsfw = o.optInt("nsfw") == 1,
                 apkUrl = "${repo.baseUrl}/apk/$apk",
                 iconUrl = "${repo.baseUrl}/icon/$pkg.png",

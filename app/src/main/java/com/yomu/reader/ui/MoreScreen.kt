@@ -69,7 +69,7 @@ private fun formatSize(bytes: Long): String = when {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalCoilApi::class)
 @Composable
-fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
+fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}, onExtensions: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val queue by Downloads.queue.collectAsState()
@@ -323,17 +323,33 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                 )
             }
 
-            // ------------------------------------------------ Application
             SectionTitle("Mon suivi")
             ListItem(
                 headlineContent = { Text("Statistiques") },
                 supportingContent = { Text("Séries par statut, chapitres lus, genres préférés…") },
                 modifier = Modifier.clickable { onStats() },
             )
+
+            SectionTitle("Sources")
             ListItem(
                 headlineContent = { Text("Dépôts & Extensions") },
                 supportingContent = { Text("Ajouter un dépôt Tachiyomi / Mihon, installer des extensions") },
                 modifier = Modifier.clickable { onTachi() },
+            )
+            ListItem(
+                headlineContent = { Text("Extensions JSON") },
+                supportingContent = { Text("Importer et gérer tes propres fichiers d'extension") },
+                modifier = Modifier.clickable { onExtensions() },
+            )
+            ListItem(
+                headlineContent = { Text("Fichiers locaux") },
+                supportingContent = {
+                    Text(
+                        localFolder?.let { android.net.Uri.decode(it).substringAfterLast(':').ifEmpty { "Dossier choisi" } }
+                            ?: "Aucun dossier choisi. Structure : Dossier / Série / Chapitre (dossier d'images ou .cbz)",
+                    )
+                },
+                modifier = Modifier.clickable { folderLauncher.launch(null) },
             )
 
             SectionTitle("Apparence")
@@ -348,28 +364,52 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                 )
             }
 
-            SectionTitle("Application")
+            // ----------------------------------------------------- Lecteur
+            SectionTitle("Lecteur — options")
             ListItem(
-                leadingContent = { Icon(YomuIcons.SystemUpdate, contentDescription = null) },
-                headlineContent = { Text("Mettre à jour l'appli") },
-                supportingContent = {
-                    Text(if (checking) "Vérification…" else "Version installée : ${BuildConfig.VERSION_NAME}")
+                headlineContent = { Text("Tourner les pages avec le volume") },
+                supportingContent = { Text("Volume bas = suivant, volume haut = précédent") },
+                trailingContent = { Switch(checked = volumeKeys, onCheckedChange = null) },
+                modifier = Modifier.clickable {
+                    volumeKeys = !volumeKeys
+                    Prefs.volumeKeys = volumeKeys
                 },
-                modifier = Modifier.clickable(enabled = !checking) {
-                    scope.launch {
-                        checking = true
-                        try {
-                            val r = AppUpdater.check()
-                            if (r != null) release = r else message = "Tu as déjà la dernière version 👍"
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            message = "Impossible de vérifier : ${e.message}"
-                        } finally {
-                            checking = false
-                        }
-                    }
+            )
+            ListItem(
+                headlineContent = { Text("Webtoon : lecture en continu") },
+                supportingContent = { Text("Enchaîne tout seul sur le chapitre suivant en bas de page") },
+                trailingContent = { Switch(checked = continuous, onCheckedChange = null) },
+                modifier = Modifier.clickable {
+                    continuous = !continuous
+                    Prefs.continuousWebtoon = continuous
                 },
+            )
+            ListItem(
+                headlineContent = { Text("Recadrer les marges blanches") },
+                supportingContent = { Text("Modes pages : retire les bords vides autour des planches") },
+                trailingContent = { Switch(checked = crop, onCheckedChange = null) },
+                modifier = Modifier.clickable {
+                    crop = !crop
+                    Prefs.cropBorders = crop
+                },
+            )
+
+            SectionTitle("Lecteur — mode par défaut")
+            ReaderMode.entries.forEach { m ->
+                ListItem(
+                    headlineContent = { Text(m.label) },
+                    leadingContent = { RadioButton(selected = m == mode, onClick = null) },
+                    modifier = Modifier.clickable {
+                        mode = m
+                        Prefs.defaultMode = m
+                    },
+                )
+            }
+            Text(
+                "Tu peux aussi changer de mode pour une série depuis le lecteur (icône ⚙).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
 
             // ------------------------------------------- Téléchargements
@@ -474,19 +514,6 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            // ------------------------------------------------ Fichiers locaux
-            SectionTitle("Fichiers locaux")
-            ListItem(
-                headlineContent = { Text("Dossier des mangas sur le téléphone") },
-                supportingContent = {
-                    Text(
-                        localFolder?.let { android.net.Uri.decode(it).substringAfterLast(':').ifEmpty { "Dossier choisi" } }
-                            ?: "Aucun. Structure : Dossier / Série / Chapitre (dossier d'images ou .cbz)",
-                    )
-                },
-                modifier = Modifier.clickable { folderLauncher.launch(null) },
-            )
-
             // ----------------------------------------------- Bibliothèque
             SectionTitle("Bibliothèque")
             ListItem(
@@ -544,7 +571,7 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                 )
                 ListItem(
                     headlineContent = { Text("Importer une liste de titres") },
-                    supportingContent = { Text("Tes favoris d'un autre site, collés à la main : retrouvés sur MangaDex ou Webtoon") },
+                    supportingContent = { Text("Tes favoris d'un autre site, collés à la main : retrouvés dans tes extensions") },
                     modifier = Modifier.clickable { listDialog = true },
                 )
             }
@@ -596,54 +623,6 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                 modifier = Modifier.clickable { importLauncher.launch(arrayOf("application/json", "*/*")) },
             )
 
-            // ----------------------------------------------------- Lecteur
-            SectionTitle("Lecteur — options")
-            ListItem(
-                headlineContent = { Text("Tourner les pages avec le volume") },
-                supportingContent = { Text("Volume bas = suivant, volume haut = précédent") },
-                trailingContent = { Switch(checked = volumeKeys, onCheckedChange = null) },
-                modifier = Modifier.clickable {
-                    volumeKeys = !volumeKeys
-                    Prefs.volumeKeys = volumeKeys
-                },
-            )
-            ListItem(
-                headlineContent = { Text("Webtoon : lecture en continu") },
-                supportingContent = { Text("Enchaîne tout seul sur le chapitre suivant en bas de page") },
-                trailingContent = { Switch(checked = continuous, onCheckedChange = null) },
-                modifier = Modifier.clickable {
-                    continuous = !continuous
-                    Prefs.continuousWebtoon = continuous
-                },
-            )
-            ListItem(
-                headlineContent = { Text("Recadrer les marges blanches") },
-                supportingContent = { Text("Modes pages : retire les bords vides autour des planches") },
-                trailingContent = { Switch(checked = crop, onCheckedChange = null) },
-                modifier = Modifier.clickable {
-                    crop = !crop
-                    Prefs.cropBorders = crop
-                },
-            )
-
-            SectionTitle("Lecteur — mode par défaut")
-            ReaderMode.entries.forEach { m ->
-                ListItem(
-                    headlineContent = { Text(m.label) },
-                    leadingContent = { RadioButton(selected = m == mode, onClick = null) },
-                    modifier = Modifier.clickable {
-                        mode = m
-                        Prefs.defaultMode = m
-                    },
-                )
-            }
-            Text(
-                "Tu peux aussi changer de mode pour une série depuis le lecteur (icône ⚙).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-
             // ------------------------------------------------------ Réseau
             SectionTitle("Réseau et stockage")
             ListItem(
@@ -663,6 +642,30 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}) {
                         withContext(Dispatchers.IO) { context.imageLoader.diskCache?.clear() }
                         context.imageLoader.memoryCache?.clear()
                         message = "Cache des images vidé"
+                    }
+                },
+            )
+
+            SectionTitle("Application")
+            ListItem(
+                leadingContent = { Icon(YomuIcons.SystemUpdate, contentDescription = null) },
+                headlineContent = { Text("Mettre à jour l'appli") },
+                supportingContent = {
+                    Text(if (checking) "Vérification…" else "Version installée : ${BuildConfig.VERSION_NAME}")
+                },
+                modifier = Modifier.clickable(enabled = !checking) {
+                    scope.launch {
+                        checking = true
+                        try {
+                            val r = AppUpdater.check()
+                            if (r != null) release = r else message = "Tu as déjà la dernière version 👍"
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            message = "Impossible de vérifier : ${e.message}"
+                        } finally {
+                            checking = false
+                        }
                     }
                 },
             )

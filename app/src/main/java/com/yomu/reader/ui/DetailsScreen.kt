@@ -174,7 +174,7 @@ fun DetailsScreen(
         loading = true
         error = null
         try {
-            val m = source.details(mangaId)
+            val m = source.details(mangaId).completedWith(manga)
             manga = m
             Library.updateManga(m)
             val ch = source.chapters(mangaId)

@@ -1,5 +1,6 @@
 package com.yomu.reader.source
 
+import com.yomu.reader.data.Prefs
 import com.yomu.reader.extension.Extensions
 import com.yomu.reader.tachi.TachiExtensions
 import com.yomu.reader.model.Chapter
@@ -68,20 +69,30 @@ fun FilterState.activeCount(): Int = values.sumOf { m -> m.count { it.value != 0
 /** Compare deux titres en ignorant casse, ponctuation et espaces. */
 fun normalizeTitle(s: String): String = s.lowercase().filter { it.isLetterOrDigit() }
 
+/** Seule langue proposée : Yomu ne montre que les sources et extensions en anglais. */
+const val READING_LANG = "en"
+
 object SourceManager {
-    /** Sources intégrées à l'appli. */
-    private val builtin: List<Source> = listOf(
-        MangaDexSource("en"),
-        WebtoonSource(),
-        LocalSource(),
-    ).map { it.inBackground() }
+    private val local: Source = LocalSource().inBackground()
 
-    /** Sources visibles : intégrées + extensions JSON activées par l'utilisateur. */
-    val all: List<Source> get() = builtin + Extensions.enabledSources() + TachiExtensions.sources()
+    /**
+     * Anciennes sources intégrées : plus proposées nulle part, gardées seulement pour que les séries
+     * de la bibliothèque qui en viennent restent lisibles et à jour.
+     */
+    private val retired: List<Source> = listOf(MangaDexSource("en"), WebtoonSource()).map { it.inBackground() }
 
-    /** Cherche aussi dans les extensions désactivées, pour que la bibliothèque reste lisible. */
-    fun get(id: String): Source? =
-        builtin.firstOrNull { it.id == id } ?: Extensions.sourceById(id) ?: TachiExtensions.sourceById(id)
+    /** Sources en ligne proposées : uniquement celles que l'utilisateur a installées. */
+    val online: List<Source> get() = TachiExtensions.sources() + Extensions.enabledSources()
+
+    /** Sources visibles : celles en ligne, puis les fichiers locaux si un dossier a été choisi. */
+    val all: List<Source>
+        get() = online.sortedBy { it.name.lowercase() } + listOfNotNull(local.takeIf { Prefs.localTreeUri != null })
+
+    /** Cherche aussi dans les sources retirées ou désactivées, pour que la bibliothèque reste lisible. */
+    fun get(id: String): Source? = when {
+        id == local.id -> local
+        else -> retired.firstOrNull { it.id == id } ?: Extensions.sourceById(id) ?: TachiExtensions.sourceById(id)
+    }
 }
 
 fun Source.inBackground(): Source = if (this is BackgroundSource) this else BackgroundSource(this)

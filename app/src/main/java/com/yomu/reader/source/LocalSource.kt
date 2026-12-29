@@ -16,7 +16,7 @@ import java.util.zip.ZipInputStream
 
 /**
  * Fichiers du téléphone, comme la source « Local » de Tachiyomi.
- * Dossier choisi dans Plus → Fichiers locaux :
+ * Dossier choisi dans Plus → Sources → Fichiers locaux :
  *   Dossier choisi / Série / Chapitre 1 (dossier d'images, ou fichier .cbz / .zip)
  * Une image « cover.jpg » (ou .png/.webp) dans le dossier d'une série sert de couverture.
  */
@@ -30,10 +30,10 @@ class LocalSource : Source {
     private val archiveExt = setOf("cbz", "zip")
 
     private fun root(): DocumentFile {
-        val uri = Prefs.localTreeUri ?: throw IOException("Choisis d'abord ton dossier dans Plus → Fichiers locaux")
+        val uri = Prefs.localTreeUri ?: throw IOException("Choisis d'abord ton dossier dans Plus → Sources → Fichiers locaux")
         return DocumentFile.fromTreeUri(context, Uri.parse(uri))
             ?.takeIf { it.exists() }
-            ?: throw IOException("Dossier introuvable : choisis-le à nouveau dans Plus → Fichiers locaux")
+            ?: throw IOException("Dossier introuvable : choisis-le à nouveau dans Plus → Sources → Fichiers locaux")
     }
 
     private fun doc(id: String): DocumentFile =

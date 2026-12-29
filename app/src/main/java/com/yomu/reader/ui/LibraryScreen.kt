@@ -318,7 +318,7 @@ private fun PendingDialog(
         text = {
             Column {
                 Text(
-                    "Introuvables pour l'instant sur MangaDex et Webtoon. Yomu les recherche à chaque vérification. " +
+                    "Introuvables pour l'instant dans tes extensions. Yomu les recherche à chaque vérification. " +
                         "Appuie sur un titre pour le chercher toi-même (il existe parfois sous un autre nom).",
                     style = MaterialTheme.typography.bodySmall,
                 )

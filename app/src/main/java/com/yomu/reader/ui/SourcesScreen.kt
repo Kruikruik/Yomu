@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,7 +19,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,13 +45,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.collectAsState
-import com.yomu.reader.data.Library
 import com.yomu.reader.extension.Extensions
 import com.yomu.reader.tachi.TachiExtensions
 import com.yomu.reader.data.MangaCache
-import com.yomu.reader.data.ReadingStatus
-import com.yomu.reader.source.FilterState
 import com.yomu.reader.model.Manga
+import com.yomu.reader.source.READING_LANG
 import com.yomu.reader.source.Source
 import com.yomu.reader.source.SourceManager
 import com.yomu.reader.source.langName
@@ -64,9 +60,7 @@ import kotlinx.coroutines.CancellationException
 fun SourcesScreen(
     onOpen: (Source) -> Unit,
     onGlobalSearch: (String) -> Unit,
-    onOpenManga: (Manga) -> Unit = {},
     onOpenBrowser: () -> Unit = {},
-    onOpenExtensions: () -> Unit = {},
     onOpenTachi: () -> Unit = {},
 ) {
     // Recompose quand l'utilisateur ajoute / active / désactive une extension.
@@ -96,6 +90,17 @@ fun SourcesScreen(
                     }),
                 )
             }
+            item(key = "tachi") {
+                ListItem(
+                    headlineContent = { Text("Dépôts & Extensions") },
+                    supportingContent = {
+                        Text(if (tachiExtensions.isEmpty()) "Extensions Tachiyomi / Mihon" else "${tachiExtensions.size} extension(s) installée(s)")
+                    },
+                    leadingContent = { Icon(YomuIcons.Download, contentDescription = null) },
+                    modifier = Modifier.clickable { onOpenTachi() },
+                )
+                HorizontalDivider()
+            }
             item(key = "browser") {
                 ListItem(
                     headlineContent = { Text("Navigateur") },
@@ -105,40 +110,37 @@ fun SourcesScreen(
                 )
                 HorizontalDivider()
             }
-            item(key = "tachi") {
-                ListItem(
-                    headlineContent = { Text("Dépôts & Extensions") },
-                    supportingContent = {
-                        Text(if (tachiExtensions.isEmpty()) "Extensions Tachiyomi / Mihon" else "${tachiExtensions.size} extension(s) installée(s)")
-                    },
-                    leadingContent = { Icon(YomuIcons.Public, contentDescription = null) },
-                    modifier = Modifier.clickable { onOpenTachi() },
-                )
-                HorizontalDivider()
-            }
-            item(key = "extensions") {
-                ListItem(
-                    headlineContent = { Text("Extensions") },
-                    supportingContent = {
-                        Text(if (extensions.isEmpty()) "Importer tes fichiers JSON" else "${extensions.count { it.enabled }} active(s) sur ${extensions.size}")
-                    },
-                    leadingContent = { Icon(Icons.Default.Add, contentDescription = null) },
-                    modifier = Modifier.clickable { onOpenExtensions() },
-                )
-                HorizontalDivider()
-            }
-            item(key = "reco") { Recommendations(onOpenManga) }
+            item(key = "titre-sources") { ListTitle("Sources (${sources.size})") }
             items(sources, key = { it.id }) { source ->
                 ListItem(
                     headlineContent = { Text(source.name) },
-                    supportingContent = { Text(langName(source.lang)) },
+                    supportingContent = if (source.lang == READING_LANG) null else ({ Text(langName(source.lang)) }),
                     leadingContent = { SourceBadge(source) },
                     modifier = Modifier.clickable { onOpen(source) },
                 )
                 HorizontalDivider()
             }
+            if (sources.isEmpty()) {
+                item(key = "vide") {
+                    Text(
+                        "Aucune source pour l'instant. Ouvre « Dépôts & Extensions » pour ajouter un dépôt, puis installer des extensions.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ListTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
 }
 
 @Composable
@@ -155,70 +157,6 @@ private fun SourceBadge(source: Source) {
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             style = MaterialTheme.typography.labelLarge,
         )
-    }
-}
-
-/**
- * « Pour toi » : séries MangaDex bien notées dans tes genres préférés,
- * hors de ce que tu suis déjà (comme les suggestions de Kenmei).
- */
-@Composable
-private fun Recommendations(onOpen: (Manga) -> Unit) {
-    val entries by Library.entries.collectAsState()
-    val topGenres = remember(entries) {
-        entries.filter { it.status != ReadingStatus.DROPPED }
-            .flatMap { e -> e.manga.genres.map { it to (if (e.rating > 0) e.rating else 5) } }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { it.value.sum() }
-            .entries.sortedByDescending { it.value }
-            .map { it.key }
-            .take(2)
-    }
-    var result by remember(topGenres) { mutableStateOf<List<Manga>?>(null) }
-    LaunchedEffect(topGenres) {
-        if (topGenres.isEmpty()) {
-            result = emptyList()
-            return@LaunchedEffect
-        }
-        val source = SourceManager.get("mangadex-en") ?: return@LaunchedEffect
-        result = try {
-            val groups = source.filters()
-            val ids = groups.filter { it.key.startsWith("tags_") }.flatMap { it.options }
-                .filter { o -> topGenres.any { it.equals(o.label, ignoreCase = true) } }
-            val state: FilterState = if (ids.isEmpty()) emptyMap() else mapOf("tags_genre" to ids.associate { it.value to 1 })
-            val sorted = state + ("sort" to mapOf("rating" to 1))
-            val known = Library.entries.value.map { it.manga.key }.toSet()
-            source.browse(1, "", sorted).mangas.filter { it.key !in known }.onEach { MangaCache.put(it) }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-    val list = result
-    if (topGenres.isEmpty() || (list != null && list.isEmpty())) return
-    Column(Modifier.padding(vertical = 8.dp)) {
-        Text(
-            "Pour toi • ${topGenres.joinToString(", ")}",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        if (list == null) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(60.dp),
-                contentAlignment = Alignment.Center,
-            ) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
-        } else {
-            LazyRow(contentPadding = PaddingValues(horizontal = 8.dp)) {
-                items(list, key = { it.key }) { m ->
-                    Box(Modifier.width(110.dp)) { MangaCard(manga = m, onClick = { onOpen(m) }) }
-                }
-            }
-        }
-        HorizontalDivider(Modifier.padding(top = 8.dp))
     }
 }
 
@@ -269,7 +207,7 @@ private fun SourceResults(source: Source, query: String, onOpen: (Manga) -> Unit
     Column(Modifier.padding(vertical = 8.dp)) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${source.name} • ${langName(source.lang)}",
+                source.name,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.weight(1f),
