@@ -19,10 +19,10 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Aucune extension ni aucun dépôt d'extensions préinstallé.
 
 ## Technique
-- compileSdk/targetSdk 35, minSdk 26, JDK 17, Kotlin 2.4.21, AGP 8.7.3, OkHttp 5.1.0, Coil 2.7.0, jsoup, WorkManager.
+- compileSdk/targetSdk 35, minSdk 26, JDK 17, Kotlin 2.4.21, AGP 8.7.3, OkHttp 5.3.2 (la 5.4 exige compileSdk 36), Coil 2.7.0, jsoup, WorkManager.
 - Version : `2.0.<numéro de build GitHub>`, calculée dans `app/build.gradle.kts`. Ne pas la modifier à la main.
 - La version publiée passe par R8 : une classe utilisée par réflexion ou par les extensions doit être gardée dans `app/proguard-rules.pro`.
-- Pas de base de données : fichiers JSON dans `filesDir` (`library.json`, `chapters.json`, `bookmarks.json`, `extensions-state.json`, `tachi-state.json`) et SharedPreferences `yomu`.
+- Pas de base de données : fichiers JSON dans `filesDir` (`library.json`, `chapters.json`, `bookmarks.json`, `extensions-state.json`, `tachi-state.json`, `tachi-memo/`) et SharedPreferences `yomu`.
 - Compiler sur le PC (facultatif, demande JDK 17 + SDK Android) : `.\gradlew.bat assembleRelease`.
 
 ## Où trouver quoi (`app/src/main/java/`)
@@ -46,6 +46,9 @@ Fait :
 Connu :
 - MANGA Plus a été retiré : le site refusait l'accès (403).
 - Certains dépôts d'extensions réservent l'accès à Mihon. C'est leur choix, pas un bug de Yomu.
+- Les extensions keiyoushi vérifient par leur nom que `UncaughtExceptionInterceptor`, `UserAgentInterceptor` et `CloudflareInterceptor` sont dans le client de `NetworkHelper` : ne pas les renommer.
+- Vérification Cloudflare : jamais résolue automatiquement (choix du projet). Un message invite à la faire dans le navigateur intégré.
+- QuickJS et `imagedecoder` ne sont pas fournis : les quelques extensions qui en ont besoin affichent une erreur.
 
 Idées évoquées, pas faites :
 - message clair quand un dépôt d'extensions n'accepte que Mihon ;

@@ -29,7 +29,7 @@ Ensuite, **Plus → Mettre à jour l'appli** installe la dernière version publi
 - Intégrées : MangaDex et Webtoon (en anglais), et les fichiers du téléphone
   (`Dossier / Série / Chapitre`, en dossier d'images ou `.cbz`).
 - **Dépôts et extensions Tachiyomi/Mihon** : dans **Plus → Dépôts & Extensions**, ajoute l'adresse
-  d'un dépôt (`…/index.min.json`), puis installe ses extensions. Certains dépôts réservent l'accès à Mihon.
+  d'un dépôt (`…/index.pb` ou `…/index.min.json`), puis installe ses extensions. Certains dépôts réservent l'accès à Mihon.
 - **Extensions JSON** : à écrire ou importer soi-même, voir [docs/extensions.md](docs/extensions.md).
 - Navigateur intégré, avec favoris et cookies conservés.
 

@@ -8,20 +8,25 @@ import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import eu.kanade.tachiyomi.source.model.MangasPage as TachiMangasPage
 
 /**
  * Adapte une source d'extension Tachiyomi/Mihon à l'interface [Source] de Yomu.
  * Identifiants : l'URL relative de la série / du chapitre, comme dans Mihon.
  */
-class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
+class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File) : Source {
     override val id: String = sourceIdOf(tachi.id)
     override val name: String = tachi.name
     override val lang: String = tachi.lang
@@ -33,6 +38,11 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
      * L'en-tête [ROUTE_HEADER] dit à [TachiImageInterceptor] quelle source utiliser.
      */
     override val imageHeaders: Map<String, String> get() = mapOf(ROUTE_HEADER to id)
+
+    private val memo = TachiMemo(File(memoDir, "$id.json"))
+
+    /** Une extension peut refuser deux mises à jour simultanées de la même série. */
+    private val updateLocks = ConcurrentHashMap<String, Mutex>()
 
     /** URL renvoyée au lecteur → page d'origine (pour imageRequest / getImageUrl). */
     private val pagesByUrl = object : LinkedHashMap<String, Page>(256, 0.75f, true) {
@@ -56,14 +66,12 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
     // ------------------------------------------------------------------ fiche et chapitres
 
     override suspend fun details(mangaId: String): Manga = io {
-        val update = tachi.getMangaUpdate(sManga(mangaId), emptyList(), fetchDetails = true, fetchChapters = false)
-        update.manga.toYomu(mangaId)
+        update(sManga(mangaId), fetchDetails = true).manga.toYomu(mangaId)
     }
 
     override suspend fun chapters(mangaId: String): List<Chapter> = io {
         val manga = sManga(mangaId)
-        val update = tachi.getMangaUpdate(manga, emptyList(), fetchDetails = false, fetchChapters = true)
-        update.chapters.map { ch ->
+        update(manga, fetchDetails = false).chapters.map { ch ->
             http?.prepareNewChapter(ch, manga)
             Chapter(
                 id = ch.url,
@@ -75,12 +83,22 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
         }
     }
 
+    /** Demande la fiche ou les chapitres, et garde les « memo » que l'extension y attache. */
+    private suspend fun update(manga: SManga, fetchDetails: Boolean): SMangaUpdate {
+        val update = updateLocks.getOrPut(manga.url) { Mutex() }.withLock {
+            tachi.getMangaUpdate(manga, emptyList(), fetchDetails = fetchDetails, fetchChapters = !fetchDetails)
+        }
+        memo.save(manga.url, update.manga.memo, update.chapters.associate { it.url to it.memo })
+        return update
+    }
+
     // ------------------------------------------------------------------ images
 
     override suspend fun pages(chapterId: String): List<String> = io {
         val chapter = SChapter.create().apply {
             url = chapterId
             name = ""
+            this@TachiSource.memo.chapter(chapterId)?.let { memo = it }
         }
         val pages = tachi.getPageList(chapter)
         if (pages.isEmpty()) throw IOException("Aucune page renvoyée par l'extension")
@@ -97,9 +115,11 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
         val source = http ?: throw IOException("Cette extension ne fournit pas d'images HTTP")
         val known = synchronized(pagesByUrl) { pagesByUrl[url] }
         val page = known ?: Page(0, "", url)
-        return runBlocking {
-            if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
-            source.getImage(page)
+        return guard {
+            runBlocking {
+                if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
+                source.getImage(page)
+            }
         }
     }
 
@@ -108,10 +128,14 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
     private fun sManga(url: String) = SManga.create().apply {
         this.url = url
         title = ""
+        this@TachiSource.memo.manga(url)?.let { memo = it }
     }
 
     private fun TachiMangasPage.toYomu() = MangasPage(
-        mangas = mangas.distinctBy { it.url }.map { it.toYomu(it.url) },
+        mangas = mangas.distinctBy { it.url }.map {
+            memo.see(it.url, it.memo)
+            it.toYomu(it.url)
+        },
         hasNextPage = hasNextPage,
     )
 
@@ -131,7 +155,14 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String) : Source {
         )
     }
 
-    private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
+    private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { guard { block() } }
+
+    /** Une extension qui appelle une fonction absente de Yomu lève une « Error » : elle fermerait l'appli. */
+    private inline fun <T> guard(block: () -> T): T = try {
+        block()
+    } catch (e: LinkageError) {
+        throw IOException("Cette extension a besoin d'une fonction que Yomu n'a pas (${e.message})", e)
+    }
 
     companion object {
         const val ROUTE_HEADER = "X-Yomu-Tachi-Source"
