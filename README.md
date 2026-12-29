@@ -13,6 +13,7 @@ Ensuite, **Réglages → Mettre à jour l'appli** installe la dernière version 
 ## Ce que fait l'appli
 
 - **Biblio** : tes séries suivies, recherche rapide, tri (dernière lecture, non lus, titre, date d'ajout), filtre non lus, actualisation à la demande et reprise en 1 appui.
+- **Historique** : séries lues récemment, même hors bibliothèque, avec reprise en 1 appui.
 - **Explorer** : recherche globale et parcours des catalogues de tes extensions installées.
 - **Extensions** : ajout de dépôts Tachiyomi/Mihon (`…/index.pb` ou `…/index.min.json`), installation et mise à jour des extensions en anglais. Rien n'est préinstallé.
 - **Lecteur** : Webtoon en continu (par défaut), Manga (droite → gauche) et Pages (gauche → droite), zoom pincement/double-appui, préchargement en RAM des pages suivantes.
@@ -46,7 +47,7 @@ app/src/main/java/
 │   ├── source/      interface Source
 │   ├── tachi/       dépôts et extensions Tachiyomi/Mihon
 │   ├── data/        bibliothèque, caches LRU, réglages, mise à jour, journal
-│   └── ui/          écrans (Biblio, Explorer, Extensions, Fiche, Lecteur, Réglages)
+│   └── ui/          écrans (Biblio, Historique, Explorer, Extensions, Fiche, Lecteur, Réglages)
 └── eu/kanade/tachiyomi/, mihon/, tachiyomi/   API reprise de Mihon (Apache 2.0)
 ```
 

@@ -46,7 +46,7 @@ data class Progress(
 fun splitKey(key: String): Pair<String, String> = key.substringBefore("::") to key.substringAfter("::")
 
 /**
- * Bibliothèque et progression de lecture.
+ * Bibliothèque, progression de lecture et historique.
  * Sauvegardé dans library.json ; les listes de chapitres des séries suivies dans chapters.json.
  */
 object Library {
@@ -69,6 +69,9 @@ object Library {
 
     private val _progress = MutableStateFlow<Map<String, Progress>>(emptyMap())
     val progress: StateFlow<Map<String, Progress>> = _progress.asStateFlow()
+
+    /** Infos des séries lues hors bibliothèque, pour l'historique. */
+    private val _mangas = MutableStateFlow<Map<String, Manga>>(emptyMap())
 
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
@@ -116,7 +119,7 @@ object Library {
 
     fun contains(key: String): Boolean = index.get().containsKey(key)
 
-    fun mangaFor(key: String): Manga? = get(key)?.manga ?: MangaCache.get(key)
+    fun mangaFor(key: String): Manga? = get(key)?.manga ?: _mangas.value[key] ?: MangaCache.get(key)
 
     fun chaptersFor(key: String): List<Chapter>? = storedChapters[key] ?: ChapterCache.get(key)
 
@@ -137,6 +140,7 @@ object Library {
 
     fun toggle(manga: Manga, chapters: List<Chapter>?) {
         if (contains(manga.key)) {
+            rememberManga(manga) // la série reste dans l'historique
             updateEntries { list -> list.filterNot { it.manga.key == manga.key } }
             storedChapters.remove(manga.key)
         } else {
@@ -152,11 +156,16 @@ object Library {
 
     fun updateManga(manga: Manga) {
         MangaCache.put(manga)
+        if (_mangas.value.containsKey(manga.key)) rememberManga(manga)
         if (!contains(manga.key)) return
         val current = get(manga.key)?.manga
         if (current == manga) return
         updateEntries { list -> list.map { if (it.manga.key == manga.key) it.copy(manga = manga) else it } }
         save()
+    }
+
+    private fun rememberManga(manga: Manga) {
+        _mangas.update { if (it[manga.key] == manga) it else it + (manga.key to manga) }
     }
 
     /** Enregistre une nouvelle liste de chapitres. Renvoie le nombre de nouveaux chapitres. */
@@ -234,7 +243,9 @@ object Library {
     fun saveProgress(key: String, chapterId: String, page: Int, total: Int) {
         val finished = total > 0 && page >= total - 1
         val cur = _progress.value[key]
-        if (cur != null && cur.lastChapterId == chapterId && cur.lastPage == page && (!finished || chapterId in cur.read)) {
+        if (!contains(key)) mangaFor(key)?.let { rememberManga(it) }
+        // lastReadAt = 0 : série retirée de l'historique, elle doit y revenir dès qu'on la relit.
+        if (cur != null && cur.lastReadAt > 0L && cur.lastChapterId == chapterId && cur.lastPage == page && (!finished || chapterId in cur.read)) {
             return
         }
         _progress.update { map ->
@@ -282,7 +293,9 @@ object Library {
         val newest = chapters.firstOrNull { it.id in readIds }
         _progress.update { map ->
             val p = map[manga.key] ?: Progress()
-            map + (manga.key to p.copy(
+            // L'ancienne source quitte l'historique, sinon la série y serait en double.
+            val base = if (oldProgress == null) map else map + (oldKey to oldProgress.copy(lastReadAt = 0L))
+            base + (manga.key to p.copy(
                 read = p.read + readIds,
                 lastChapterId = newest?.id ?: p.lastChapterId,
                 lastReadAt = maxOf(p.lastReadAt, oldProgress?.lastReadAt ?: 0L),
@@ -290,6 +303,23 @@ object Library {
         }
         recomputeUnread(manga.key)
         saveChapters()
+        save()
+    }
+
+    // -------------------------------------------------------- historique
+
+    /** Retire une série de l'historique, sans toucher aux chapitres lus. */
+    fun removeFromHistory(key: String) {
+        _progress.update { map ->
+            val p = map[key] ?: return@update map
+            map + (key to p.copy(lastReadAt = 0L))
+        }
+        save()
+    }
+
+    /** Vide l'historique, sans toucher aux chapitres lus. */
+    fun clearHistory() {
+        _progress.update { map -> map.mapValues { it.value.copy(lastReadAt = 0L) } }
         save()
     }
 
@@ -318,6 +348,7 @@ object Library {
             }
             out
         }
+        _mangas.update { parseMangas(json) + it }
         _entries.value.forEach { recomputeUnread(it.manga.key) }
         save()
         return added.size
@@ -407,10 +438,16 @@ object Library {
                 put("lastReadAt", p.lastReadAt)
             })
         }
+        // Seulement les séries de l'historique hors bibliothèque : les autres sont déjà dans « entries ».
+        val mangasObj = JSONObject()
+        _mangas.value.forEach { (key, m) ->
+            if (!contains(key) && (_progress.value[key]?.lastReadAt ?: 0L) > 0L) mangasObj.put(key, mangaToJson(m))
+        }
         return JSONObject().apply {
             put("version", 2)
             put("entries", entriesArr)
             put("progress", progressObj)
+            put("mangas", mangasObj)
         }
     }
 
@@ -420,6 +457,7 @@ object Library {
             reindex()
         }
         _progress.value = parseProgress(json)
+        _mangas.value = parseMangas(json)
     }
 
     private fun parseEntries(json: JSONObject): List<LibraryEntry> {
@@ -449,6 +487,17 @@ object Library {
                 for (i in 0 until readArr.length()) add(readArr.getString(i))
             }
             out[key] = Progress(read, o.str("lastChapterId"), o.optInt("lastPage"), o.optLong("lastReadAt"))
+        }
+        return out
+    }
+
+    private fun parseMangas(json: JSONObject): Map<String, Manga> {
+        val out = mutableMapOf<String, Manga>()
+        val obj = json.optJSONObject("mangas") ?: return out
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            mangaFromJson(obj.optJSONObject(key) ?: continue)?.let { out[key] = it }
         }
         return out
     }

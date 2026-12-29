@@ -134,6 +134,7 @@ fun YomuRoot() {
     val tabs = remember {
         listOf(
             Tab("library", "Biblio", Icons.Default.Favorite),
+            Tab("history", "Historique", YomuIcons.History),
             Tab("sources", "Explorer", Icons.Default.Search),
             Tab("tachi", "Extensions", YomuIcons.Extension),
             Tab("more", "Réglages", Icons.Default.Settings),
@@ -182,6 +183,12 @@ fun YomuRoot() {
             composable("library") {
                 LibraryScreen(
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
+                    onRead = { key, chapterId -> nav.openReader(key, chapterId) },
+                )
+            }
+            composable("history") {
+                HistoryScreen(
+                    onOpenManga = { key -> nav.openManga(key) },
                     onRead = { key, chapterId -> nav.openReader(key, chapterId) },
                 )
             }

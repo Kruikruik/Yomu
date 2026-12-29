@@ -183,7 +183,7 @@ fun MoreScreen() {
             SectionTitle("Bibliothèque")
             ListItem(
                 headlineContent = { Text("Exporter une sauvegarde") },
-                supportingContent = { Text("Bibliothèque et chapitres lus (.json)") },
+                supportingContent = { Text("Bibliothèque, chapitres lus et historique (.json)") },
                 modifier = Modifier.clickable {
                     exportLauncher.launch("yomu-sauvegarde-${LocalDate.now()}.json")
                 },

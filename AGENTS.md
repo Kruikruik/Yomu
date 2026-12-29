@@ -13,7 +13,7 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Dis clairement ce qui a été vérifié et ce qui ne l'a pas été. Il n'y a aucun test automatique : une compilation réussie ne prouve pas que ça marche sur le téléphone.
 
 ## Choix de l'utilisateur
-- Appli la plus légère et fluide possible : uniquement **lire** et **gérer les extensions** (pas de téléchargements hors-ligne, pas de tâches de fond/WorkManager, pas de suivi/notes/stats/favoris/imports externes/fichiers locaux/sources intégrées).
+- Appli la plus légère et fluide possible : uniquement **lire**, **gérer les extensions** et garder l'**historique** de lecture (pas de téléchargements hors-ligne, pas de tâches de fond/WorkManager, pas de suivi/notes/stats/favoris/imports externes/fichiers locaux/sources intégrées).
 - Scans en anglais uniquement : `READING_LANG` dans `Source.kt`. Les sources d'autres langues sont masquées, mais restent lisibles si une série de la bibliothèque les utilise.
 - Lecture de haut en bas (mode Webtoon en continu) par défaut ; modes Manga et Pages + zoom conservés.
 - Mise à jour depuis GitHub dans l'appli.
@@ -36,7 +36,7 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - `com/yomu/reader/tachi/` : dépôts (`index.pb` et `index.min.json`) et extensions APK Tachiyomi/Mihon, adaptés à `Source` avec index O(1).
 - `eu/kanade/tachiyomi/`, `mihon/`, `tachiyomi/` : API reprise de Mihon (Apache 2.0). Les extensions en dépendent : ne pas renommer ni « nettoyer ».
 - `com/yomu/reader/data/` : bibliothèque (`Library`), caches LRU (`Cache`), réglages (`Prefs`), mise à jour (`AppUpdater`), journal des erreurs (`CrashLog`).
-- `com/yomu/reader/ui/` : 4 onglets dans `Root.kt` (`Biblio`, `Explorer`, `Extensions`, `Réglages`), lecteur dans `ReaderScreen.kt`, mini-WebView Cloudflare dans `WebViewScreen.kt`.
+- `com/yomu/reader/ui/` : 5 onglets dans `Root.kt` (`Biblio`, `Historique`, `Explorer`, `Extensions`, `Réglages`), lecteur dans `ReaderScreen.kt`, mini-WebView Cloudflare dans `WebViewScreen.kt`.
 
 ## Connu
 - Certains dépôts d'extensions réservent l'accès à Mihon. C'est leur choix, pas un bug de Yomu.
