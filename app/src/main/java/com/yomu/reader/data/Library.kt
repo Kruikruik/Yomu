@@ -262,6 +262,9 @@ object Library {
         updateEntries { list -> list.map { if (it.manga.key == key) it.copy(unread = unread) else it } }
     }
 
+    /** Vérification lancée depuis un écran : elle va au bout même si on change d'écran entre-temps. */
+    suspend fun refreshFromScreen(): RefreshResult = scope.async { refreshAll() }.await()
+
     suspend fun refreshAll(): RefreshResult = refreshMutex.withLock {
         _refreshing.value = true
         val total = AtomicInteger(0)

@@ -107,7 +107,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
-fun ReaderScreen(sourceId: String, mangaId: String, initialChapterId: String, onBack: () -> Unit) {
+fun ReaderScreen(
+    sourceId: String,
+    mangaId: String,
+    initialChapterId: String,
+    onBack: () -> Unit,
+    onOpenWeb: (String) -> Unit,
+) {
     val key = keyOf(sourceId, mangaId)
     val source = remember(sourceId) { SourceManager.get(sourceId) }
     val headers = source?.imageHeaders ?: emptyMap()
@@ -233,7 +239,11 @@ fun ReaderScreen(sourceId: String, mangaId: String, initialChapterId: String, on
     Surface(color = Color.Black, contentColor = Color.White, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
             when {
-                error != null -> CenterMessage("Impossible de charger le chapitre\n$error", "Réessayer") { attempt++ }
+                error != null -> ErrorMessage(
+                    "Impossible de charger le chapitre\n$error",
+                    onRetry = { attempt++ },
+                    onOpenWeb = onOpenWeb,
+                )
                 pages == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }

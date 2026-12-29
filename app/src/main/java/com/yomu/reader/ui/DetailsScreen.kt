@@ -69,8 +69,10 @@ import com.yomu.reader.data.ChapterCache
 import com.yomu.reader.data.DownloadTask
 import com.yomu.reader.data.Downloads
 import com.yomu.reader.data.Library
+import com.yomu.reader.data.LibraryEntry
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.data.Progress
+import com.yomu.reader.data.ReadingStatus
 import com.yomu.reader.data.downloadId
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
@@ -92,6 +94,7 @@ fun DetailsScreen(
     onBack: () -> Unit,
     onRead: (String) -> Unit,
     onOpenManga: (String) -> Unit = {},
+    onOpenWeb: (String) -> Unit = {},
 ) {
     val key = keyOf(sourceId, mangaId)
     val source = remember(sourceId) { SourceManager.get(sourceId) }
@@ -114,6 +117,9 @@ fun DetailsScreen(
     val inLibrary = entry != null
     var categoryDialog by remember { mutableStateOf(false) }
     var migrateDialog by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    // true = tout marquer comme lu, false = tout marquer comme non lu, null = rien à confirmer.
+    var confirmReadAll by remember { mutableStateOf<Boolean?>(null) }
     if (migrateDialog) {
         manga?.let { m ->
             MigrateDialog(
@@ -164,6 +170,35 @@ fun DetailsScreen(
     }
     val progress = progressMap[key] ?: Progress()
     val list = chapters.orEmpty()
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Retirer de la bibliothèque ?") },
+            text = { Text("Le statut, la note, la catégorie, tes notes et ton lien seront effacés. Les chapitres lus sont conservés.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    manga?.let { Library.toggle(it, chapters) }
+                    confirmRemove = false
+                }) { Text("Retirer", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Annuler") } },
+        )
+    }
+    confirmReadAll?.let { read ->
+        val label = if (read) "Tout marquer comme lu" else "Tout marquer comme non lu"
+        AlertDialog(
+            onDismissRequest = { confirmReadAll = null },
+            title = { Text("$label ?") },
+            text = { Text("Cela change les ${list.size} chapitres de la série et ne peut pas être annulé.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    Library.setRead(key, list.map { it.id }, read)
+                    confirmReadAll = null
+                }) { Text("Tout marquer") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReadAll = null }) { Text("Annuler") } },
+        )
+    }
 
     LaunchedEffect(key, reload) {
         if (source == null) {
@@ -305,11 +340,11 @@ fun DetailsScreen(
                                     })
                                 }
                                 DropdownMenuItem(text = { Text("Tout marquer comme lu") }, onClick = {
-                                    Library.setRead(key, list.map { it.id }, true)
+                                    if (list.isNotEmpty()) confirmReadAll = true
                                     menu = false
                                 })
                                 DropdownMenuItem(text = { Text("Tout marquer comme non lu") }, onClick = {
-                                    Library.setRead(key, list.map { it.id }, false)
+                                    if (list.isNotEmpty()) confirmReadAll = false
                                     menu = false
                                 })
                                 DropdownMenuItem(text = { Text("Supprimer les téléchargements") }, onClick = {
@@ -340,7 +375,11 @@ fun DetailsScreen(
                 .fillMaxSize()
         ) {
             if (m == null) {
-                if (error != null) CenterMessage("Erreur : $error", "Réessayer") { reload++ } else Loading()
+                if (error != null) {
+                    ErrorMessage("Erreur : $error", onRetry = { reload++ }, onOpenWeb = onOpenWeb)
+                } else {
+                    Loading()
+                }
             } else {
                 val shown = if (ascending) list.asReversed() else list
                 LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
@@ -349,7 +388,8 @@ fun DetailsScreen(
                             manga = m,
                             sourceLabel = source?.let { "${it.name} • ${langName(it.lang)}" }.orEmpty(),
                             inLibrary = inLibrary,
-                            onToggle = { Library.toggle(m, chapters) },
+                            // On ne demande confirmation que s'il y a un suivi à perdre.
+                            onToggle = { if (entry?.hasTracking() == true) confirmRemove = true else Library.toggle(m, chapters) },
                             category = entry?.category,
                             onCategory = { categoryDialog = true },
                         )
@@ -414,6 +454,11 @@ fun DetailsScreen(
                             TextButton(onClick = { reload++ }, modifier = Modifier.padding(horizontal = 8.dp)) {
                                 Text("Erreur : $error — réessayer")
                             }
+                            verificationUrl(error)?.let { url ->
+                                TextButton(onClick = { onOpenWeb(url) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                    Text("Ouvrir le navigateur intégré")
+                                }
+                            }
                         }
                     }
                     if (chapters != null && list.isEmpty()) {
@@ -451,6 +496,10 @@ fun DetailsScreen(
         }
     }
 }
+
+/** Vrai si retirer la série effacerait un suivi saisi par l'utilisateur. */
+private fun LibraryEntry.hasTracking() = category != null || rating > 0 || notes != null || link != null ||
+    status in setOf(ReadingStatus.COMPLETED, ReadingStatus.ON_HOLD, ReadingStatus.DROPPED)
 
 @Composable
 private fun Header(

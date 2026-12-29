@@ -49,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
@@ -63,9 +65,21 @@ private const val LATEST = 1
 private const val SEARCH = 2
 private const val FILTERED = 3
 
+/** Garde le catalogue pendant qu'on regarde une série : au retour, on retrouve la même liste au même endroit. */
+class BrowseState : ViewModel() {
+    val results = mutableStateListOf<Manga>()
+    var page by mutableIntStateOf(0)
+    var hasNext by mutableStateOf(true)
+    var reloadKey by mutableIntStateOf(0)
+    var applied by mutableStateOf<FilterState>(emptyMap())
+
+    /** Liste (onglet, recherche, actualisation) déjà chargée dans [results], null si aucune. */
+    var loadedFor: Triple<Int, String, Int>? = null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) {
+fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, onOpenWeb: (String) -> Unit) {
     val source = remember(sourceId) { SourceManager.get(sourceId) }
     if (source == null) {
         CenterMessage("Source introuvable", "Retour", onBack)
@@ -75,16 +89,14 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
     var listing by rememberSaveable { mutableIntStateOf(POPULAR) }
     var query by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf("") }
-    val results = remember { mutableStateListOf<Manga>() }
-    var page by remember { mutableIntStateOf(0) }
-    var hasNext by remember { mutableStateOf(true) }
-    var loading by remember { mutableStateOf(true) }
+    val state = viewModel { BrowseState() }
+    val results = state.results
+    val wanted = Triple(listing, submitted, state.reloadKey)
+    var loading by remember { mutableStateOf(state.loadedFor != wanted) }
     var error by remember { mutableStateOf<String?>(null) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var applied by remember { mutableStateOf<FilterState>(emptyMap()) }
     var groups by remember { mutableStateOf<List<FilterGroup>?>(null) }
     var showFilters by remember { mutableStateOf(false) }
-    val activeFilters = applied.activeCount()
+    val activeFilters = state.applied.activeCount()
 
     LaunchedEffect(sourceId) {
         groups = try {
@@ -103,12 +115,12 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
         } else {
             FilterSheet(
                 groups = g,
-                initial = applied,
+                initial = state.applied,
                 onApply = { f ->
-                    applied = f
+                    state.applied = f
                     showFilters = false
                     if (listing != SEARCH) listing = FILTERED
-                    reloadKey++
+                    state.reloadKey++
                 },
                 onDismiss = { showFilters = false },
             )
@@ -125,15 +137,15 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
         try {
             val res = when (listing) {
                 LATEST -> source.latest(p)
-                SEARCH -> if (applied.isEmpty()) source.search(submitted, p) else source.browse(p, submitted, applied)
-                FILTERED -> source.browse(p, "", applied)
+                SEARCH -> if (state.applied.isEmpty()) source.search(submitted, p) else source.browse(p, submitted, state.applied)
+                FILTERED -> source.browse(p, "", state.applied)
                 else -> source.popular(p)
             }
             res.mangas.forEach { MangaCache.put(it) }
             val known = results.map { it.id }.toSet()
             results.addAll(res.mangas.filter { it.id !in known })
-            hasNext = res.hasNextPage && res.mangas.isNotEmpty()
-            page = p
+            state.hasNext = res.hasNextPage && res.mangas.isNotEmpty()
+            state.page = p
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -143,11 +155,14 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
         }
     }
 
-    LaunchedEffect(listing, submitted, reloadKey) {
+    LaunchedEffect(wanted) {
+        if (state.loadedFor == wanted) return@LaunchedEffect
+        state.loadedFor = null
         results.clear()
-        page = 0
-        hasNext = true
+        state.page = 0
+        state.hasNext = true
         fetch(1)
+        if (error == null) state.loadedFor = wanted
     }
 
     val nearEnd by remember {
@@ -156,8 +171,8 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
             results.isNotEmpty() && last >= results.size - 6
         }
     }
-    LaunchedEffect(nearEnd, loading, hasNext, error, listing, submitted) {
-        if (nearEnd && !loading && hasNext && error == null && page > 0) fetch(page + 1)
+    LaunchedEffect(nearEnd, loading, state.hasNext, error, listing, submitted) {
+        if (nearEnd && !loading && state.hasNext && error == null && state.page > 0) fetch(state.page + 1)
     }
 
     Scaffold(
@@ -236,7 +251,7 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
                 when {
                     results.isEmpty() && loading -> Loading()
                     results.isEmpty() && error != null ->
-                        CenterMessage("Erreur : $error", "Réessayer") { reloadKey++ }
+                        ErrorMessage("Erreur : $error", onRetry = { state.reloadKey++ }, onOpenWeb = onOpenWeb)
                     results.isEmpty() -> CenterMessage("Aucun résultat")
                     else -> LazyVerticalGrid(
                         columns = GridCells.Adaptive(110.dp),

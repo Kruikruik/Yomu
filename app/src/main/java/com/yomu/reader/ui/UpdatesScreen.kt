@@ -65,7 +65,7 @@ fun UpdatesScreen(onOpenManga: (String) -> Unit, onRead: (key: String, chapterId
                     } else {
                         IconButton(onClick = {
                             scope.launch {
-                                val r = Library.refreshAll()
+                                val r = Library.refreshFromScreen()
                                 if (r.newChapters == 0) snackbar.showSnackbar("Pas de nouveaux chapitres")
                             }
                         }) { Icon(Icons.Default.Refresh, contentDescription = "Chercher les nouveaux chapitres") }
