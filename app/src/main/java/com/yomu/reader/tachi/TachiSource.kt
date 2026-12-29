@@ -44,9 +44,12 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
     /** Une extension peut refuser deux mises à jour simultanées de la même série. */
     private val updateLocks = ConcurrentHashMap<String, Mutex>()
 
-    /** URL renvoyée au lecteur → page d'origine (pour imageRequest / getImageUrl). */
+    /**
+     * URL renvoyée au lecteur → page d'origine (pour imageRequest / getImageUrl).
+     * Doit rester bien plus grand qu'un chapitre : une page oubliée ne peut plus être chargée.
+     */
     private val pagesByUrl = object : LinkedHashMap<String, Page>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 300
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 3000
     }
 
     // ------------------------------------------------------------------ catalogue

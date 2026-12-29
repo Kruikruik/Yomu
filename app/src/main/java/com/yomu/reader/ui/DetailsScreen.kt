@@ -485,7 +485,7 @@ private fun MigrateDialog(manga: Manga, onDismiss: () -> Unit, onMigrated: (Stri
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Exception) {
-                        emptyList()
+                        emptyList<Manga>()
                     }
                 }
             }.awaitAll().flatten()

@@ -268,7 +268,7 @@ object Library {
         val old = get(oldKey) ?: return
         val maxRead = maxReadNumber(oldKey)
         val oldProgress = _progress.value[oldKey]
-        val readIds = if (maxRead == null) {
+        val readIds: Set<String> = if (maxRead == null) {
             emptySet()
         } else {
             chapters.filter { c -> val n = c.number; n != null && n <= maxRead }.mapTo(HashSet()) { it.id }

@@ -196,6 +196,7 @@ fun ReaderScreen(
         { p: Int ->
             currentPage = p
             pages?.let { Library.saveProgress(key, chapterId, p, it.size) }
+            Unit // sinon le type devient (Int) -> Unit? et le lecteur le refuse
         }
     }
     val onToggleUi = remember { { showUi = !showUi } }
