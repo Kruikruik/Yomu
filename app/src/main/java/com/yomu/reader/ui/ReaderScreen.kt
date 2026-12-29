@@ -9,9 +9,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,12 +20,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -63,7 +60,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -91,16 +87,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
-import com.yomu.reader.data.Downloads
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.data.Prefs
-import com.yomu.reader.data.ReaderKeys
 import com.yomu.reader.data.ReaderMode
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.keyOf
 import com.yomu.reader.source.SourceManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -116,32 +111,38 @@ fun ReaderScreen(
 ) {
     val key = keyOf(sourceId, mangaId)
     val source = remember(sourceId) { SourceManager.get(sourceId) }
-    val headers = source?.imageHeaders ?: emptyMap()
+    val headers = remember(source) { source?.imageHeaders ?: emptyMap() }
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val screenWidthPx = remember(config.screenWidthDp, density) { with(density) { config.screenWidthDp.dp.roundToPx().coerceAtLeast(1) } }
+    val screenHeightPx = remember(config.screenHeightDp, density) { with(density) { config.screenHeightDp.dp.roundToPx().coerceAtLeast(1) } }
 
     fun startPageFor(id: String): Int =
         Library.progress.value[key]?.takeIf { it.lastChapterId == id && id !in it.read }?.lastPage ?: 0
 
     var chapterId by rememberSaveable { mutableStateOf(initialChapterId) }
     var currentPage by rememberSaveable { mutableIntStateOf(startPageFor(initialChapterId)) }
-    var chapters by remember { mutableStateOf(Library.chaptersFor(key).orEmpty()) }
+    var chapters by remember(key) { mutableStateOf(Library.chaptersFor(key).orEmpty()) }
     var loaded by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
-    var mode by remember { mutableStateOf(Prefs.modeFor(key)) }
+    var mode by remember(key) { mutableStateOf(Prefs.modeFor(key)) }
     var showUi by remember { mutableStateOf(false) }
-    var dim by remember { mutableFloatStateOf(Prefs.readerDim) }
-    var margin by remember { mutableIntStateOf(Prefs.webtoonMargin) }
-    var autoScroll by remember { mutableStateOf(false) }
-    var speed by remember { mutableIntStateOf(Prefs.autoScrollSpeed) }
     var jumpTo by remember { mutableStateOf<Int?>(null) }
-    // Pages du chapitre suivant chargées à l'avance (passage instantané).
-    val prefetched = remember { mutableMapOf<String, List<String>>() }
+    val continuous = remember { Prefs.continuousWebtoon }
+
+    // Pages du chapitre suivant chargées à l'avance (borné aux 2 derniers chapitres).
+    val prefetched = remember { LinkedHashMap<String, List<String>>(4) }
+    val prefetchedMemory = remember(chapterId, mode) { HashSet<String>() }
+    val prefetchedDisk = remember(chapterId) { HashSet<String>() }
+
+    val targetW = if (mode == ReaderMode.WEBTOON) screenWidthPx else screenWidthPx * 2
+    val targetH = if (mode == ReaderMode.WEBTOON) 0 else screenHeightPx * 2
 
     ImmersiveMode()
     DisposableEffect(Unit) {
-        ReaderKeys.active = true
-        onDispose { ReaderKeys.active = false }
+        onDispose { Library.flushSave() }
     }
 
     // Liste des chapitres (si l'appli a été relancée directement sur le lecteur).
@@ -167,9 +168,8 @@ fun ReaderScreen(
             return@LaunchedEffect
         }
         try {
-            val local = Downloads.localPages(key, chapterId)
             val cached = prefetched[chapterId]
-            loaded = chapterId to (local ?: cached ?: source.pages(chapterId))
+            loaded = chapterId to (cached ?: source.pages(chapterId))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -178,57 +178,74 @@ fun ReaderScreen(
     }
 
     val pages = loaded?.takeIf { it.first == chapterId }?.second
-    val index = chapters.indexOfFirst { it.id == chapterId }
+    val index = remember(chapters, chapterId) { chapters.indexOfFirst { it.id == chapterId } }
     val chapter = chapters.getOrNull(index)
     // La liste va du plus récent au plus ancien.
     val nextChapter = if (index > 0) chapters[index - 1] else null
     val prevChapter = if (index >= 0) chapters.getOrNull(index + 1) else null
-    val mangaTitle = MangaCache.get(key)?.title ?: Library.get(key)?.manga?.title.orEmpty()
+    val mangaTitle = remember(key) { MangaCache.get(key)?.title ?: Library.get(key)?.manga?.title.orEmpty() }
 
-    val goTo: (Chapter) -> Unit = { ch ->
-        currentPage = startPageFor(ch.id)
-        chapterId = ch.id
-        jumpTo = null
-    }
-    val onPageChanged: (Int) -> Unit = { p ->
-        currentPage = p
-        pages?.let { Library.saveProgress(key, chapterId, p, it.size) }
-    }
-
-    // Précharge les pages suivantes.
-    LaunchedEffect(pages, currentPage) {
-        val list = pages ?: return@LaunchedEffect
-        if (list.firstOrNull()?.startsWith("file://") == true) return@LaunchedEffect
-        val end = minOf(currentPage + 4, list.lastIndex)
-        for (i in (currentPage + 1)..end) {
-            val request = ImageRequest.Builder(context)
-                .data(list[i])
-                .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                .size(96) // décodage minuscule : le but est juste de remplir le cache disque
-                .memoryCachePolicy(CachePolicy.DISABLED)
-                .build()
-            context.imageLoader.enqueue(request)
+    val goTo = remember(key) {
+        { ch: Chapter ->
+            currentPage = startPageFor(ch.id)
+            chapterId = ch.id
+            jumpTo = null
         }
     }
+    val onPageChanged = remember(key, chapterId, pages) {
+        { p: Int ->
+            currentPage = p
+            pages?.let { Library.saveProgress(key, chapterId, p, it.size) }
+        }
+    }
+    val onToggleUi = remember { { showUi = !showUi } }
+    val onJumpDone = remember { { jumpTo = null } }
+    val onEndReached = remember(nextChapter, goTo) { { nextChapter?.let(goTo); Unit } }
 
-    // Près de la fin : prépare le chapitre suivant (liste des pages + premières images).
-    LaunchedEffect(pages, currentPage >= (pages?.size ?: Int.MAX_VALUE) - 4, nextChapter?.id) {
+    // Préchargement à deux niveaux :
+    // - pages +1..+3 : décodées en RAM à la taille d'affichage (affichage instantané sans flash)
+    // - pages +4..+6 : téléchargées sur disque seulement (déjà prêtes pour la suite)
+    LaunchedEffect(pages, currentPage, targetW, targetH) {
         val list = pages ?: return@LaunchedEffect
-        val next = nextChapter ?: return@LaunchedEffect
-        if (source == null || currentPage < list.size - 4) return@LaunchedEffect
-        if (next.id in prefetched || Downloads.isDownloaded(key, next.id)) return@LaunchedEffect
-        try {
-            val nextPages = source.pages(next.id)
-            prefetched[next.id] = nextPages
-            nextPages.take(3).forEach { url ->
-                context.imageLoader.enqueue(
+        val loader = context.imageLoader
+        val memEnd = minOf(currentPage + 3, list.lastIndex)
+        for (i in (currentPage + 1)..memEnd) {
+            val url = list[i]
+            if (prefetchedMemory.add(url)) {
+                loader.enqueue(buildPageRequest(context, url, headers, targetW, targetH))
+            }
+        }
+        val diskEnd = minOf(currentPage + 6, list.lastIndex)
+        for (i in (memEnd + 1)..diskEnd) {
+            val url = list[i]
+            if (url !in prefetchedMemory && prefetchedDisk.add(url)) {
+                loader.enqueue(
                     ImageRequest.Builder(context)
                         .data(url)
                         .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                        .size(96) // décodage minuscule : le but est juste de remplir le cache disque
+                        .size(64)
                         .memoryCachePolicy(CachePolicy.DISABLED)
                         .build()
                 )
+            }
+        }
+    }
+
+    // Près de la fin : prépare le chapitre suivant (liste des pages + 2 premières images en RAM).
+    val nearChapterEnd = pages != null && currentPage >= pages.size - 4
+    LaunchedEffect(nearChapterEnd, nextChapter?.id, targetW, targetH) {
+        if (!nearChapterEnd) return@LaunchedEffect
+        val next = nextChapter ?: return@LaunchedEffect
+        if (source == null || next.id in prefetched) return@LaunchedEffect
+        try {
+            val nextPages = source.pages(next.id)
+            if (prefetched.size >= 2) {
+                prefetched.keys.firstOrNull { it != chapterId }?.let { prefetched.remove(it) }
+            }
+            prefetched[next.id] = nextPages
+            val loader = context.imageLoader
+            nextPages.take(2).forEach { url ->
+                loader.enqueue(buildPageRequest(context, url, headers, targetW, targetH))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -249,45 +266,38 @@ fun ReaderScreen(
                 }
                 pages.isEmpty() -> CenterMessage("Ce chapitre n'a aucune page.")
                 else -> key(chapterId, mode) {
+                    // Figé à l'ouverture du chapitre : évite de recomposer le lecteur à chaque page tournée.
+                    val startPage = remember { currentPage }
                     if (mode == ReaderMode.WEBTOON) {
                         WebtoonReader(
                             pages = pages,
                             headers = headers,
-                            initialPage = currentPage,
+                            initialPage = startPage,
                             jumpTo = jumpTo,
-                            onJumpDone = { jumpTo = null },
-                            onTap = { showUi = !showUi },
+                            onJumpDone = onJumpDone,
+                            onTap = onToggleUi,
                             onPageChanged = onPageChanged,
                             nextChapter = nextChapter,
                             onNext = goTo,
-                            marginPercent = margin,
-                            autoScroll = autoScroll && !showUi,
-                            speed = speed,
-                            continuous = Prefs.continuousWebtoon,
+                            continuous = continuous,
+                            targetWidthPx = targetW,
                         )
                     } else {
                         PagedReader(
                             pages = pages,
                             headers = headers,
-                            initialPage = currentPage,
+                            initialPage = startPage,
                             rtl = mode == ReaderMode.PAGED_RTL,
                             jumpTo = jumpTo,
-                            onJumpDone = { jumpTo = null },
-                            onTap = { showUi = !showUi },
+                            onJumpDone = onJumpDone,
+                            onTap = onToggleUi,
                             onPageChanged = onPageChanged,
-                            onEndReached = { nextChapter?.let(goTo) },
+                            onEndReached = onEndReached,
+                            targetWidthPx = targetW,
+                            targetHeightPx = targetH,
                         )
                     }
                 }
-            }
-
-            // Filtre sombre pour lire dans le noir (ne bloque pas les gestes).
-            if (dim > 0f) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = dim.coerceIn(0f, 0.8f)))
-                )
             }
 
             AnimatedVisibility(
@@ -304,26 +314,6 @@ fun ReaderScreen(
                     onMode = { m ->
                         mode = m
                         Prefs.setModeFor(key, m)
-                    },
-                    dim = dim,
-                    onDim = {
-                        dim = it
-                        Prefs.readerDim = it
-                    },
-                    margin = margin,
-                    onMargin = {
-                        margin = it
-                        Prefs.webtoonMargin = it
-                    },
-                    autoScroll = autoScroll,
-                    onAutoScroll = {
-                        autoScroll = it
-                        if (it) showUi = false
-                    },
-                    speed = speed,
-                    onSpeed = {
-                        speed = it
-                        Prefs.autoScrollSpeed = it
                     },
                 )
             }
@@ -373,14 +363,6 @@ private fun TopOverlay(
     mode: ReaderMode,
     onBack: () -> Unit,
     onMode: (ReaderMode) -> Unit,
-    dim: Float,
-    onDim: (Float) -> Unit,
-    margin: Int,
-    onMargin: (Int) -> Unit,
-    autoScroll: Boolean,
-    onAutoScroll: (Boolean) -> Unit,
-    speed: Int,
-    onSpeed: (Int) -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     Surface(color = Color.Black.copy(alpha = 0.85f), contentColor = Color.White) {
@@ -418,38 +400,6 @@ private fun TopOverlay(
                             },
                             trailingIcon = {
                                 if (m == mode) Icon(Icons.Default.Check, contentDescription = null)
-                            },
-                        )
-                    }
-                    HorizontalDivider()
-                    Column(Modifier.width(280.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text("Assombrir l'écran : ${(dim * 100).roundToInt()} %", style = MaterialTheme.typography.labelMedium)
-                        Slider(value = dim, onValueChange = onDim, valueRange = 0f..0.8f)
-                        if (mode == ReaderMode.WEBTOON) {
-                            Text("Marges sur les côtés : $margin %", style = MaterialTheme.typography.labelMedium)
-                            Slider(
-                                value = margin.toFloat(),
-                                onValueChange = { onMargin(it.roundToInt()) },
-                                valueRange = 0f..25f,
-                            )
-                            Text("Vitesse du défilement auto : $speed", style = MaterialTheme.typography.labelMedium)
-                            Slider(
-                                value = speed.toFloat(),
-                                onValueChange = { onSpeed(it.roundToInt()) },
-                                valueRange = 1f..10f,
-                                steps = 8,
-                            )
-                        }
-                    }
-                    if (mode == ReaderMode.WEBTOON) {
-                        DropdownMenuItem(
-                            text = { Text(if (autoScroll) "Arrêter le défilement auto" else "Lancer le défilement auto") },
-                            onClick = {
-                                onAutoScroll(!autoScroll)
-                                menu = false
-                            },
-                            trailingIcon = {
-                                if (autoScroll) Icon(Icons.Default.Check, contentDescription = null)
                             },
                         )
                     }
@@ -518,21 +468,13 @@ private fun WebtoonReader(
     onPageChanged: (Int) -> Unit,
     nextChapter: Chapter?,
     onNext: (Chapter) -> Unit,
-    marginPercent: Int,
-    autoScroll: Boolean,
-    speed: Int,
     continuous: Boolean,
+    targetWidthPx: Int,
 ) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceIn(0, pages.lastIndex))
     val nextCallback by rememberUpdatedState(onNext)
-
-    // Touches de volume : avance / recule d'environ un écran.
-    LaunchedEffect(state) {
-        ReaderKeys.events.collect { dir ->
-            val h = state.layoutInfo.viewportSize.height
-            state.animateScrollBy(dir * h * 0.85f)
-        }
-    }
+    val pageCallback by rememberUpdatedState(onPageChanged)
+    val tapCallback by rememberUpdatedState(onTap)
 
     // Lecture en continu : arrivé tout en bas, on enchaîne sur le chapitre suivant.
     LaunchedEffect(state, nextChapter?.id, continuous) {
@@ -544,28 +486,12 @@ private fun WebtoonReader(
             end != null && end.offset + end.size / 2 <= info.viewportEndOffset && !state.canScrollForward
         }.distinctUntilChanged().collect { atEnd ->
             if (atEnd) {
-                kotlinx.coroutines.delay(700)
+                delay(700)
                 nextCallback(next)
             }
         }
     }
-    val sidePadding = (LocalConfiguration.current.screenWidthDp * marginPercent / 100f).dp
-    val density = LocalDensity.current
 
-    // Défilement automatique : avance tout seul, en pause quand le menu est affiché.
-    LaunchedEffect(autoScroll, speed) {
-        if (!autoScroll) return@LaunchedEffect
-        val pxPerSecond = with(density) { (40 + speed * 35).dp.toPx() }
-        var last = withFrameNanos { it }
-        while (true) {
-            val now = withFrameNanos { it }
-            val dt = (now - last) / 1_000_000_000f
-            last = now
-            if (!state.isScrollInProgress || dt < 0.1f) state.scrollBy(pxPerSecond * dt.coerceAtMost(0.1f))
-        }
-    }
-    val pageCallback by rememberUpdatedState(onPageChanged)
-    val tapCallback by rememberUpdatedState(onTap)
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var width by remember { mutableIntStateOf(0) }
@@ -639,9 +565,8 @@ private fun WebtoonReader(
                 PageImage(
                     url = url,
                     headers = headers,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = sidePadding),
+                    modifier = Modifier.fillMaxWidth(),
+                    targetWidthPx = targetWidthPx,
                 )
             }
             item(key = "end", contentType = "end") {
@@ -689,23 +614,14 @@ private fun PagedReader(
     onTap: () -> Unit,
     onPageChanged: (Int) -> Unit,
     onEndReached: () -> Unit,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage.coerceIn(0, pages.lastIndex)) { pages.size }
     val scope = rememberCoroutineScope()
     val pageCallback by rememberUpdatedState(onPageChanged)
     val endCallback by rememberUpdatedState(onEndReached)
     var zoomed by remember { mutableStateOf(false) }
-
-    // Touches de volume : page suivante / précédente.
-    LaunchedEffect(pagerState) {
-        ReaderKeys.events.collect { dir ->
-            val target = pagerState.currentPage + dir
-            when {
-                target > pages.lastIndex -> endCallback()
-                target >= 0 -> pagerState.animateScrollToPage(target)
-            }
-        }
-    }
 
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
@@ -727,13 +643,17 @@ private fun PagedReader(
         modifier = Modifier.fillMaxSize(),
         reverseLayout = rtl,
         userScrollEnabled = !zoomed,
-        beyondViewportPageCount = 2,
+        // 1 page avant + 1 après = 40 % de mémoire GPU/RAM en moins par rapport à 2.
+        beyondViewportPageCount = 1,
         key = { it },
     ) { page ->
         ZoomablePage(
             url = pages[page],
             headers = headers,
-            isCurrent = page == pagerState.currentPage,
+            page = page,
+            pagerState = pagerState,
+            targetWidthPx = targetWidthPx,
+            targetHeightPx = targetHeightPx,
             onZoomChange = { zoomed = it },
             onTap = { x, width ->
                 val third = width / 3f
@@ -758,7 +678,10 @@ private fun PagedReader(
 private fun ZoomablePage(
     url: String,
     headers: Map<String, String>,
-    isCurrent: Boolean,
+    page: Int,
+    pagerState: PagerState,
+    targetWidthPx: Int,
+    targetHeightPx: Int,
     onZoomChange: (Boolean) -> Unit,
     onTap: (Float, Float) -> Unit,
 ) {
@@ -767,6 +690,7 @@ private fun ZoomablePage(
     var size by remember { mutableStateOf(IntSize.Zero) }
     val zoomCallback by rememberUpdatedState(onZoomChange)
     val tapCallback by rememberUpdatedState(onTap)
+    val isSettledCurrent by remember(page, pagerState) { derivedStateOf { pagerState.settledPage == page } }
 
     fun clamp(o: Offset, s: Float): Offset {
         val maxX = size.width * (s - 1f) / 2f
@@ -774,8 +698,8 @@ private fun ZoomablePage(
         return Offset(o.x.coerceIn(-maxX, maxX), o.y.coerceIn(-maxY, maxY))
     }
 
-    LaunchedEffect(isCurrent) {
-        if (!isCurrent && scale != 1f) {
+    LaunchedEffect(isSettledCurrent) {
+        if (!isSettledCurrent && scale != 1f) {
             scale = 1f
             offset = Offset.Zero
         }
@@ -824,7 +748,8 @@ private fun ZoomablePage(
             headers = headers,
             modifier = Modifier.fillMaxSize(),
             scale = ContentScale.Fit,
-            crop = Prefs.cropBorders,
+            targetWidthPx = targetWidthPx,
+            targetHeightPx = targetHeightPx,
         )
     }
 }

@@ -1,27 +1,26 @@
 package com.yomu.reader.data
 
+import android.util.LruCache
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
-import java.util.concurrent.ConcurrentHashMap
 
-/** Cache mémoire des séries vues pendant la session. */
+/** Cache mémoire borné des séries vues pendant la session (évite l'accumulation en RAM). */
 object MangaCache {
-    private val map = ConcurrentHashMap<String, Manga>()
-    fun put(manga: Manga) { map[manga.key] = manga }
-    fun get(key: String): Manga? = map[key]
+    private val cache = LruCache<String, Manga>(400)
+    fun put(manga: Manga) { cache.put(manga.key, manga) }
+    fun get(key: String): Manga? = cache.get(key)
 }
 
-/** Cache mémoire des listes de chapitres (sert au lecteur pour chapitre suivant/précédent). */
+/** Cache mémoire borné des listes de chapitres consultées hors bibliothèque. */
 object ChapterCache {
-    private val map = ConcurrentHashMap<String, List<Chapter>>()
-    fun put(key: String, chapters: List<Chapter>) { map[key] = chapters }
-    fun putIfAbsent(key: String, chapters: List<Chapter>) { map.putIfAbsent(key, chapters) }
-    fun get(key: String): List<Chapter>? = map[key]
+    private val cache = LruCache<String, List<Chapter>>(80)
+    fun put(key: String, chapters: List<Chapter>) { cache.put(key, chapters) }
+    fun get(key: String): List<Chapter>? = cache.get(key)
 }
 
 /** Proportions des pages déjà vues : évite que le lecteur « saute » quand on remonte. */
 object PageSizes {
-    private val cache = android.util.LruCache<String, Float>(3000)
+    private val cache = LruCache<String, Float>(1500)
     fun get(url: String): Float? = cache.get(url)
     fun put(url: String, ratio: Float) { if (ratio > 0f) cache.put(url, ratio) }
 }

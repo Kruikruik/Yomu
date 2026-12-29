@@ -4,7 +4,6 @@ import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
 import com.yomu.reader.model.MangasPage
 import com.yomu.reader.source.Source
-import com.yomu.reader.source.normalizeTitle
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
@@ -46,8 +45,8 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
     private val updateLocks = ConcurrentHashMap<String, Mutex>()
 
     /** URL renvoyée au lecteur → page d'origine (pour imageRequest / getImageUrl). */
-    private val pagesByUrl = object : LinkedHashMap<String, Page>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 3000
+    private val pagesByUrl = object : LinkedHashMap<String, Page>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 300
     }
 
     // ------------------------------------------------------------------ catalogue
@@ -60,11 +59,6 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
 
     override suspend fun search(query: String, page: Int): MangasPage =
         io { tachi.getSearchManga(page, query, tachi.getFilterList()).toYomu() }
-
-    override suspend fun findByTitle(title: String): Manga? {
-        val target = normalizeTitle(title).ifEmpty { return null }
-        return search(title, 1).mangas.firstOrNull { normalizeTitle(it.title) == target }
-    }
 
     // ------------------------------------------------------------------ fiche et chapitres
 

@@ -75,7 +75,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     // 5.3.2 : dernière version compatible avec compileSdk 35.
     implementation("com.squareup.okhttp3:okhttp:5.3.2")
-    // Analyse HTML + sélecteurs CSS pour les extensions JSON.
+    // Analyse HTML + sélecteurs CSS pour les extensions Tachiyomi/Mihon.
     implementation("org.jsoup:jsoup:1.23.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
@@ -89,8 +89,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-brotli:5.3.2")
     implementation("com.squareup.okhttp3:okhttp-zstd:5.3.2")
     implementation("androidx.preference:preference-ktx:1.2.1")
-    implementation("androidx.work:work-runtime-ktx:2.10.0")
-    implementation("androidx.documentfile:documentfile:1.0.1")
     // Installe les « profils de démarrage » de Compose : appli plus fluide dès le premier lancement.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

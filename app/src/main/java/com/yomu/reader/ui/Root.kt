@@ -1,20 +1,13 @@
 package com.yomu.reader.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
+import android.app.Activity
 import android.net.Uri
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -23,11 +16,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,23 +27,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.NavType
-import androidx.navigation.navArgument
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.yomu.reader.data.AppRelease
 import com.yomu.reader.data.AppUpdater
-import com.yomu.reader.data.Library
 import com.yomu.reader.data.Prefs
 import com.yomu.reader.data.splitKey
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 private val YomuColors = darkColorScheme(
     primary = Color(0xFFFF8A65),
@@ -89,7 +80,7 @@ fun YomuTheme(content: @Composable () -> Unit) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            (view.context as? android.app.Activity)?.window?.let { w ->
+            (view.context as? Activity)?.window?.let { w ->
                 WindowCompat.getInsetsController(w, view).apply {
                     isAppearanceLightStatusBars = light
                     isAppearanceLightNavigationBars = light
@@ -115,8 +106,7 @@ private fun mangaRoute(sourceId: String, mangaId: String) =
 private fun readerRoute(sourceId: String, mangaId: String, chapterId: String) =
     "reader/${Uri.encode(sourceId)}/${Uri.encode(mangaId)}/${Uri.encode(chapterId)}"
 
-/** Navigateur intégré ; sans URL, il reprend la dernière page visitée. */
-private fun webRoute(url: String?) = if (url == null) "web" else "web?url=${Uri.encode(url)}"
+private fun webRoute(url: String) = "web?url=${Uri.encode(url)}"
 
 private fun NavHostController.openManga(key: String) {
     val (s, m) = splitKey(key)
@@ -128,43 +118,35 @@ private fun NavHostController.openReader(key: String, chapterId: String) {
     navigate(readerRoute(s, m, chapterId))
 }
 
+private fun NavHostController.switchTab(route: String) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @Composable
-fun YomuRoot(startTab: String? = null) {
+fun YomuRoot() {
     val nav = rememberNavController()
-    val context = LocalContext.current
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
-    val updates by Library.updates.collectAsState()
-    val progressMap by Library.progress.collectAsState()
-    val hasNewUpdates = remember(updates, progressMap) {
-        updates.any { u -> u.chapterId !in (progressMap[u.key]?.read ?: emptySet()) }
-    }
     val tabs = remember {
         listOf(
             Tab("library", "Biblio", Icons.Default.Favorite),
-            Tab("updates", "Nouveautés", Icons.Default.Notifications),
-            Tab("history", "Historique", YomuIcons.History),
             Tab("sources", "Explorer", Icons.Default.Search),
-            Tab("more", "Plus", Icons.Default.MoreVert),
+            Tab("tachi", "Extensions", YomuIcons.Extension),
+            Tab("more", "Réglages", Icons.Default.Settings),
         )
     }
 
-    // Autorisation des notifications (Android 13+).
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-
-    // Vérification de mise à jour de l'appli (au plus toutes les 6 h).
+    // Vérification différée de mise à jour (au plus toutes les 6 h) pour ne pas ralentir l'ouverture.
     var release by remember { mutableStateOf<AppRelease?>(null) }
     LaunchedEffect(Unit) {
         val now = System.currentTimeMillis()
         if (now - Prefs.lastAppUpdateCheck > 6 * 3600_000L) {
-            Prefs.lastAppUpdateCheck = now
+            delay(2_000L)
+            Prefs.lastAppUpdateCheck = System.currentTimeMillis()
             try {
                 release = AppUpdater.check()
             } catch (ce: CancellationException) {
@@ -175,8 +157,6 @@ fun YomuRoot(startTab: String? = null) {
     }
     release?.let { AppUpdateDialog(it, onDismiss = { release = null }) }
 
-    val start = tabs.firstOrNull { it.route == startTab }?.route ?: "library"
-
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
@@ -185,22 +165,8 @@ fun YomuRoot(startTab: String? = null) {
                     tabs.forEach { tab ->
                         NavigationBarItem(
                             selected = route == tab.route,
-                            onClick = {
-                                if (route != tab.route) {
-                                    nav.navigate(tab.route) {
-                                        popUpTo(nav.graph.findStartDestination().id) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            icon = {
-                                if (tab.route == "updates" && hasNewUpdates) {
-                                    BadgedBox(badge = { Badge() }) { Icon(tab.icon, contentDescription = null) }
-                                } else {
-                                    Icon(tab.icon, contentDescription = null)
-                                }
-                            },
+                            onClick = { if (route != tab.route) nav.switchTab(tab.route) },
+                            icon = { Icon(tab.icon, contentDescription = null) },
                             label = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -210,25 +176,12 @@ fun YomuRoot(startTab: String? = null) {
     ) { padding ->
         NavHost(
             navController = nav,
-            startDestination = start,
+            startDestination = "library",
             modifier = Modifier.padding(padding),
         ) {
             composable("library") {
                 LibraryScreen(
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
-                    onRead = { key, chapterId -> nav.openReader(key, chapterId) },
-                    onSearch = { q -> nav.navigate("search/${Uri.encode(q)}") },
-                )
-            }
-            composable("updates") {
-                UpdatesScreen(
-                    onOpenManga = { key -> nav.openManga(key) },
-                    onRead = { key, chapterId -> nav.openReader(key, chapterId) },
-                )
-            }
-            composable("history") {
-                HistoryScreen(
-                    onOpenManga = { key -> nav.openManga(key) },
                     onRead = { key, chapterId -> nav.openReader(key, chapterId) },
                 )
             }
@@ -236,34 +189,18 @@ fun YomuRoot(startTab: String? = null) {
                 SourcesScreen(
                     onOpen = { s -> nav.navigate("browse/${Uri.encode(s.id)}") },
                     onGlobalSearch = { q -> nav.navigate("search/${Uri.encode(q)}") },
-                    onOpenBrowser = { nav.navigate("bookmarks") },
-                    onOpenTachi = { nav.navigate("tachi") },
+                    onOpenTachi = { nav.switchTab("tachi") },
                 )
             }
-            composable("tachi") { TachiScreen(onBack = { nav.popBackStack() }) }
-            composable("extensions") {
-                ExtensionsScreen(
-                    onBack = { nav.popBackStack() },
-                    onOpenWebsite = { url -> nav.navigate(webRoute(url)) },
-                )
-            }
-            composable("bookmarks") {
-                BookmarksScreen(
-                    onBack = { nav.popBackStack() },
-                    onOpen = { url -> nav.navigate(webRoute(url)) },
-                )
-            }
+            composable("tachi") { TachiScreen() }
+            composable("more") { MoreScreen() }
             composable(
                 "web?url={url}",
-                arguments = listOf(navArgument("url") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                arguments = listOf(navArgument("url") { type = NavType.StringType; defaultValue = "" }),
             ) { entry ->
                 WebViewScreen(
-                    initialUrl = entry.arguments?.getString("url"),
+                    initialUrl = entry.arguments?.getString("url").orEmpty(),
                     onBack = { nav.popBackStack() },
-                    onOpenBookmarks = {
-                        // Évite d'empiler favoris → web → favoris → web…
-                        if (!nav.popBackStack("bookmarks", inclusive = false)) nav.navigate("bookmarks")
-                    },
                 )
             }
             composable("search/{query}") { entry ->
@@ -272,16 +209,6 @@ fun YomuRoot(startTab: String? = null) {
                     onBack = { nav.popBackStack() },
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
                 )
-            }
-            composable("more") {
-                MoreScreen(
-                    onStats = { nav.navigate("stats") },
-                    onTachi = { nav.navigate("tachi") },
-                    onExtensions = { nav.navigate("extensions") },
-                )
-            }
-            composable("stats") {
-                StatsScreen(onBack = { nav.popBackStack() })
             }
             composable("browse/{sourceId}") { entry ->
                 BrowseScreen(

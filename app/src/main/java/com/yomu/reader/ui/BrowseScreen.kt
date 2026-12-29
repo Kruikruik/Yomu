@@ -13,16 +13,12 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -54,16 +50,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
-import com.yomu.reader.source.FilterGroup
-import com.yomu.reader.source.FilterState
 import com.yomu.reader.source.SourceManager
-import com.yomu.reader.source.activeCount
 import kotlinx.coroutines.CancellationException
 
 private const val POPULAR = 0
 private const val LATEST = 1
 private const val SEARCH = 2
-private const val FILTERED = 3
 
 /** Garde le catalogue pendant qu'on regarde une série : au retour, on retrouve la même liste au même endroit. */
 class BrowseState : ViewModel() {
@@ -71,9 +63,6 @@ class BrowseState : ViewModel() {
     var page by mutableIntStateOf(0)
     var hasNext by mutableStateOf(true)
     var reloadKey by mutableIntStateOf(0)
-    var applied by mutableStateOf<FilterState>(emptyMap())
-
-    /** Liste (onglet, recherche, actualisation) déjà chargée dans [results], null si aucune. */
     var loadedFor: Triple<Int, String, Int>? = null
 }
 
@@ -94,42 +83,11 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
     val wanted = Triple(listing, submitted, state.reloadKey)
     var loading by remember { mutableStateOf(state.loadedFor != wanted) }
     var error by remember { mutableStateOf<String?>(null) }
-    var groups by remember { mutableStateOf<List<FilterGroup>?>(null) }
-    var showFilters by remember { mutableStateOf(false) }
-    val activeFilters = state.applied.activeCount()
 
-    LaunchedEffect(sourceId) {
-        groups = try {
-            source.filters()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    if (showFilters) {
-        val g = groups
-        if (g.isNullOrEmpty()) {
-            showFilters = false
-        } else {
-            FilterSheet(
-                groups = g,
-                initial = state.applied,
-                onApply = { f ->
-                    state.applied = f
-                    showFilters = false
-                    if (listing != SEARCH) listing = FILTERED
-                    state.reloadKey++
-                },
-                onDismiss = { showFilters = false },
-            )
-        }
-    }
     val gridState = rememberLazyGridState()
     val focus = LocalFocusManager.current
     val library by Library.entries.collectAsState()
-    val libraryKeys = remember(library) { library.map { it.manga.key }.toSet() }
+    val libraryKeys = remember(library) { library.mapTo(HashSet(library.size * 2)) { it.manga.key } }
 
     suspend fun fetch(p: Int) {
         loading = true
@@ -137,12 +95,11 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
         try {
             val res = when (listing) {
                 LATEST -> source.latest(p)
-                SEARCH -> if (state.applied.isEmpty()) source.search(submitted, p) else source.browse(p, submitted, state.applied)
-                FILTERED -> source.browse(p, "", state.applied)
+                SEARCH -> source.search(submitted, p)
                 else -> source.popular(p)
             }
             res.mangas.forEach { MangaCache.put(it) }
-            val known = results.map { it.id }.toSet()
+            val known = results.mapTo(HashSet(results.size * 2)) { it.id }
             results.addAll(res.mangas.filter { it.id !in known })
             state.hasNext = res.hasNextPage && res.mangas.isNotEmpty()
             state.page = p
@@ -184,15 +141,6 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
                     }
                 },
-                actions = {
-                    if (!groups.isNullOrEmpty()) {
-                        IconButton(onClick = { showFilters = true }) {
-                            BadgedBox(badge = { if (activeFilters > 0) Badge { Text("$activeFilters") } }) {
-                                Icon(YomuIcons.FilterList, contentDescription = "Filtres")
-                            }
-                        }
-                    }
-                },
             )
         },
     ) { padding ->
@@ -228,21 +176,11 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                 }),
             )
             Row(
-                Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(selected = listing == POPULAR, onClick = { listing = POPULAR }, label = { Text("Populaires") })
                 FilterChip(selected = listing == LATEST, onClick = { listing = LATEST }, label = { Text("Récents") })
-                if (!groups.isNullOrEmpty()) {
-                    FilterChip(
-                        selected = listing == FILTERED,
-                        onClick = { if (activeFilters > 0 && listing != FILTERED) listing = FILTERED else showFilters = true },
-                        label = { Text(if (activeFilters > 0) "Catalogue filtré ($activeFilters)" else "Catalogue + filtres") },
-                        leadingIcon = { Icon(YomuIcons.FilterList, contentDescription = null) },
-                    )
-                }
                 if (submitted.isNotEmpty()) {
                     FilterChip(selected = listing == SEARCH, onClick = { listing = SEARCH }, label = { Text("« $submitted »") })
                 }
@@ -258,7 +196,7 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                         state = gridState,
                         contentPadding = PaddingValues(8.dp),
                     ) {
-                        items(results, key = { it.id }) { manga ->
+                        items(results, key = { it.id }, contentType = { "manga" }) { manga ->
                             MangaCard(
                                 manga = manga,
                                 badge = if (manga.key in libraryKeys) "♥" else null,

@@ -18,7 +18,7 @@ internal class TachiMemo(private val file: File) {
 
     /** Séries vues dans le catalogue : gardées en mémoire seulement, tant qu'elles ne sont pas ouvertes. */
     private val seen = object : LinkedHashMap<String, JsonObject>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JsonObject>?) = size > 500
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JsonObject>?) = size > 200
     }
 
     @Synchronized

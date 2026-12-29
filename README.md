@@ -1,6 +1,6 @@
 # Yomu — lecteur de mangas et webtoons (Android)
 
-Appli Android légère inspirée de Tachiyomi, écrite en Kotlin + Jetpack Compose.
+Appli Android minimaliste et légère inspirée de Tachiyomi, écrite en Kotlin + Jetpack Compose.
 Android 8.0 minimum.
 
 ## Installer l'appli
@@ -8,45 +8,18 @@ Android 8.0 minimum.
 1. Sur ton téléphone, ouvre <https://github.com/Kruikruik/Yomu/releases/latest>.
 2. Télécharge **Yomu.apk** et autorise l'installation depuis ton navigateur si Android le demande.
 
-Ensuite, **Plus → Mettre à jour l'appli** installe la dernière version publiée, sans perdre ta bibliothèque.
+Ensuite, **Réglages → Mettre à jour l'appli** installe la dernière version publiée, sans perdre ta bibliothèque.
 
 ## Ce que fait l'appli
 
-### Bibliothèque et suivi
-- Catégories, statuts de lecture (en cours, à lire, terminé, en pause, abandonné), notes et statistiques.
-- Tri, filtres et recherche ; sélection de plusieurs chapitres par appui long.
-- Onglets Nouveautés et Historique, reprise à la page où tu t'étais arrêté.
-- Vérification automatique des nouveaux chapitres, avec notification (toutes les 12 h par défaut).
+- **Biblio** : tes séries suivies, recherche rapide, tri (dernière lecture, non lus, titre, date d'ajout), filtre non lus, actualisation à la demande et reprise en 1 appui.
+- **Explorer** : recherche globale et parcours des catalogues de tes extensions installées.
+- **Extensions** : ajout de dépôts Tachiyomi/Mihon (`…/index.pb` ou `…/index.min.json`), installation et mise à jour des extensions en anglais. Rien n'est préinstallé.
+- **Lecteur** : Webtoon en continu (par défaut), Manga (droite → gauche) et Pages (gauche → droite), zoom pincement/double-appui, préchargement en RAM des pages suivantes.
+- **Mini-WebView Cloudflare** : ouverte directement si un site demande une vérification (cookies partagés).
+- **Réglages** : thème (Sombre / AMOLED / Clair), mode de lecture, export/restauration manuelle de sauvegarde JSON, vidage du cache images, mise à jour de l'appli et journal des erreurs.
 
-### Lecteur
-- 3 modes, changeables par série avec ⚙ :
-  - **Webtoon** (par défaut) : de haut en bas, avec passage automatique au chapitre suivant ;
-  - **Manga** : pages de droite à gauche ;
-  - **Pages** : de gauche à droite.
-- Touches de volume, défilement automatique, luminosité, marges sur les côtés et recadrage des bords blancs.
-
-### Sources
-- **Fichiers du téléphone** : à choisir dans **Plus → Sources → Fichiers locaux**
-  (`Dossier / Série / Chapitre`, en dossier d'images ou `.cbz`).
-- **Dépôts et extensions Tachiyomi/Mihon** : dans **Plus → Dépôts & Extensions**, ajoute l'adresse
-  d'un dépôt (`…/index.pb` ou `…/index.min.json`), puis installe ses extensions (seules celles en anglais sont proposées). Certains dépôts réservent l'accès à Mihon.
-- **Extensions JSON** : à écrire ou importer soi-même, voir [docs/extensions.md](docs/extensions.md).
-- Navigateur intégré, avec favoris et cookies conservés.
-
-Yomu ne propose que des sources en anglais, et seulement celles que tu installes : rien n'est préinstallé.
-
-### Téléchargements
-- Lecture hors-ligne, file d'attente en arrière-plan.
-- En option : téléchargement automatique des nouveaux chapitres et suppression après lecture.
-
-### Imports et sauvegardes
-- Imports : sauvegarde Tachiyomi/Mihon (`.tachibk`), MyAnimeList (`.xml`), liste Kenmei/CSV,
-  liste AniList publique, ou simple liste de titres.
-- Les séries introuvables restent dans la liste « À retrouver », avec leur progression.
-- Export et restauration à la main, ou sauvegarde automatique chaque jour dans un dossier choisi.
-
-### En cas de problème
-**Plus → Diagnostic → Journal des erreurs** permet de copier les erreurs enregistrées.
+Aucune tâche de fond ni service permanent : consommation batterie et mémoire réduite au minimum.
 
 ## Développement
 
@@ -62,16 +35,6 @@ Compiler sur ton PC (facultatif, avec JDK 17 et le SDK Android) :
 .\gradlew.bat assembleRelease
 ```
 
-L'APK sort dans `app/build/outputs/apk/release/`.
-
-### Ajouter une source intégrée
-
-1. Crée une classe dans `app/src/main/java/com/yomu/reader/source/` qui implémente l'interface `Source`
-   (`MangaDexSource.kt` sert d'exemple).
-2. Ajoute-la à `online` dans `SourceManager` (`Source.kt`).
-
-Pour un site simple, une extension JSON suffit souvent, sans toucher au code.
-
 ### Structure
 
 ```
@@ -79,12 +42,11 @@ app/src/main/java/
 ├── com/yomu/reader/
 │   ├── MainActivity.kt / YomuApplication.kt   démarrage, cache d'images
 │   ├── model/       modèles (série, chapitre)
-│   ├── net/         client HTTP, cookies
-│   ├── source/      interface Source + sources intégrées
-│   ├── extension/   extensions JSON
+│   ├── net/         client HTTP, cookies Cloudflare
+│   ├── source/      interface Source
 │   ├── tachi/       dépôts et extensions Tachiyomi/Mihon
-│   ├── data/        bibliothèque, téléchargements, imports, sauvegardes, réglages
-│   └── ui/          écrans
+│   ├── data/        bibliothèque, caches LRU, réglages, mise à jour, journal
+│   └── ui/          écrans (Biblio, Explorer, Extensions, Fiche, Lecteur, Réglages)
 └── eu/kanade/tachiyomi/, mihon/, tachiyomi/   API reprise de Mihon (Apache 2.0)
 ```
 

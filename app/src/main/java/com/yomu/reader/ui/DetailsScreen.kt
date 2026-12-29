@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,7 +42,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,26 +66,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.yomu.reader.data.ChapterCache
-import com.yomu.reader.data.DownloadTask
-import com.yomu.reader.data.Downloads
 import com.yomu.reader.data.Library
-import com.yomu.reader.data.LibraryEntry
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.data.Progress
-import com.yomu.reader.data.ReadingStatus
-import com.yomu.reader.data.downloadId
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
 import com.yomu.reader.model.keyOf
 import com.yomu.reader.source.SourceManager
 import com.yomu.reader.source.langName
 import kotlinx.coroutines.CancellationException
-import java.text.SimpleDateFormat
-import java.util.Date
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val dateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE)
+private val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.FRANCE)
+
+private fun formatDate(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(dateFormat)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,8 +101,8 @@ fun DetailsScreen(
 ) {
     val key = keyOf(sourceId, mangaId)
     val source = remember(sourceId) { SourceManager.get(sourceId) }
-    var manga by remember { mutableStateOf(MangaCache.get(key) ?: Library.mangaFor(key)) }
-    var chapters by remember { mutableStateOf(Library.chaptersFor(key)) }
+    var manga by remember(key) { mutableStateOf(MangaCache.get(key) ?: Library.mangaFor(key)) }
+    var chapters by remember(key) { mutableStateOf(Library.chaptersFor(key)) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
@@ -107,19 +110,18 @@ fun DetailsScreen(
     var ascending by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var menu by remember { mutableStateOf(false) }
-    var dlMenu by remember { mutableStateOf(false) }
+    var migrateDialog by remember { mutableStateOf(false) }
+    // true = tout marquer comme lu, false = tout marquer comme non lu, null = rien à confirmer.
+    var confirmReadAll by remember { mutableStateOf<Boolean?>(null) }
 
     val entries by Library.entries.collectAsState()
     val progressMap by Library.progress.collectAsState()
-    val downloaded by Downloads.downloaded.collectAsState()
-    val queue by Downloads.queue.collectAsState()
-    val entry = entries.firstOrNull { it.manga.key == key }
-    val inLibrary = entry != null
-    var categoryDialog by remember { mutableStateOf(false) }
-    var migrateDialog by remember { mutableStateOf(false) }
-    var confirmRemove by remember { mutableStateOf(false) }
-    // true = tout marquer comme lu, false = tout marquer comme non lu, null = rien à confirmer.
-    var confirmReadAll by remember { mutableStateOf<Boolean?>(null) }
+    val inLibrary = remember(entries, key) { Library.contains(key) }
+    val progress = progressMap[key] ?: Progress()
+    val list = chapters.orEmpty()
+    val shown = remember(list, ascending) { if (ascending) list.asReversed() else list }
+    val unread = remember(list, progress.read) { list.count { it.id !in progress.read } }
+
     if (migrateDialog) {
         manga?.let { m ->
             MigrateDialog(
@@ -132,58 +134,7 @@ fun DetailsScreen(
             )
         }
     }
-    if (categoryDialog) {
-        val existing = remember(entries) { entries.mapNotNull { it.category }.distinct().sortedBy { it.lowercase() } }
-        var text by remember { mutableStateOf(entry?.category.orEmpty()) }
-        AlertDialog(
-            onDismissRequest = { categoryDialog = false },
-            title = { Text("Catégorie") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        singleLine = true,
-                        placeholder = { Text("Nouvelle catégorie (ex. À lire)") },
-                    )
-                    existing.forEach { c ->
-                        TextButton(onClick = {
-                            Library.setCategory(key, c)
-                            categoryDialog = false
-                        }) { Text(c) }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    Library.setCategory(key, text)
-                    categoryDialog = false
-                }) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    Library.setCategory(key, null)
-                    categoryDialog = false
-                }) { Text("Aucune") }
-            },
-        )
-    }
-    val progress = progressMap[key] ?: Progress()
-    val list = chapters.orEmpty()
-    if (confirmRemove) {
-        AlertDialog(
-            onDismissRequest = { confirmRemove = false },
-            title = { Text("Retirer de la bibliothèque ?") },
-            text = { Text("Le statut, la note, la catégorie, tes notes et ton lien seront effacés. Les chapitres lus sont conservés.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    manga?.let { Library.toggle(it, chapters) }
-                    confirmRemove = false
-                }) { Text("Retirer", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Annuler") } },
-        )
-    }
+
     confirmReadAll?.let { read ->
         val label = if (read) "Tout marquer comme lu" else "Tout marquer comme non lu"
         AlertDialog(
@@ -205,7 +156,7 @@ fun DetailsScreen(
             error = "Source introuvable"
             return@LaunchedEffect
         }
-        if (reload == 0 && ChapterCache.get(key) != null && manga?.description != null) return@LaunchedEffect
+        if (reload == 0 && chapters != null && manga?.description != null) return@LaunchedEffect
         loading = true
         error = null
         try {
@@ -226,14 +177,6 @@ fun DetailsScreen(
 
     BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
 
-    fun selectedChapters() = list.filter { it.id in selected }
-    fun download(chs: List<Chapter>) {
-        val m = manga ?: return
-        // du plus ancien au plus récent
-        Downloads.enqueue(m, chs.sortedWith(compareBy<Chapter> { it.number ?: Float.MAX_VALUE }.thenBy { it.date ?: 0L }))
-    }
-    fun unreadChapters() = list.filter { it.id !in progress.read }
-
     Scaffold(
         topBar = {
             if (selected.isNotEmpty()) {
@@ -250,10 +193,6 @@ fun DetailsScreen(
                             Library.setRead(key, selected, true)
                             selected = emptySet()
                         }) { Icon(YomuIcons.DoneAll, contentDescription = "Marquer comme lu") }
-                        IconButton(onClick = {
-                            download(selectedChapters())
-                            selected = emptySet()
-                        }) { Icon(YomuIcons.Download, contentDescription = "Télécharger") }
                         Box {
                             IconButton(onClick = { menu = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Plus")
@@ -265,23 +204,17 @@ fun DetailsScreen(
                                     menu = false
                                 })
                                 DropdownMenuItem(text = { Text("Marquer les précédents comme lus") }, onClick = {
-                                    // La liste va du plus récent au plus ancien : « précédents » = indices plus grands.
                                     val newest = list.indexOfFirst { it.id in selected }
                                     if (newest >= 0) Library.setRead(key, list.drop(newest).map { it.id }, true)
                                     selected = emptySet()
                                     menu = false
                                 })
-                                DropdownMenuItem(text = { Text("Supprimer les téléchargements") }, onClick = {
-                                    Downloads.delete(key, selected)
-                                    selected = emptySet()
-                                    menu = false
-                                })
                                 DropdownMenuItem(text = { Text("Tout sélectionner") }, onClick = {
-                                    selected = list.map { it.id }.toSet()
+                                    selected = list.mapTo(HashSet()) { it.id }
                                     menu = false
                                 })
                                 DropdownMenuItem(text = { Text("Inverser la sélection") }, onClick = {
-                                    selected = list.map { it.id }.toSet() - selected
+                                    selected = list.mapTo(HashSet()) { it.id } - selected
                                     menu = false
                                 })
                             }
@@ -297,33 +230,6 @@ fun DetailsScreen(
                         }
                     },
                     actions = {
-                        Box {
-                            IconButton(onClick = { dlMenu = true }, enabled = list.isNotEmpty()) {
-                                Icon(YomuIcons.Download, contentDescription = "Télécharger")
-                            }
-                            DropdownMenu(expanded = dlMenu, onDismissRequest = { dlMenu = false }) {
-                                DropdownMenuItem(text = { Text("Le prochain chapitre") }, onClick = {
-                                    Library.resumeChapter(key, list)?.let { download(listOf(it)) }
-                                    dlMenu = false
-                                })
-                                DropdownMenuItem(text = { Text("Les 5 prochains") }, onClick = {
-                                    download(unreadChapters().takeLast(5))
-                                    dlMenu = false
-                                })
-                                DropdownMenuItem(text = { Text("Les 10 prochains") }, onClick = {
-                                    download(unreadChapters().takeLast(10))
-                                    dlMenu = false
-                                })
-                                DropdownMenuItem(text = { Text("Tous les non lus") }, onClick = {
-                                    download(unreadChapters())
-                                    dlMenu = false
-                                })
-                                DropdownMenuItem(text = { Text("Tout") }, onClick = {
-                                    download(list)
-                                    dlMenu = false
-                                })
-                            }
-                        }
                         Box {
                             IconButton(onClick = { menu = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Plus")
@@ -345,10 +251,6 @@ fun DetailsScreen(
                                 })
                                 DropdownMenuItem(text = { Text("Tout marquer comme non lu") }, onClick = {
                                     if (list.isNotEmpty()) confirmReadAll = false
-                                    menu = false
-                                })
-                                DropdownMenuItem(text = { Text("Supprimer les téléchargements") }, onClick = {
-                                    Downloads.delete(key, list.map { it.id })
                                     menu = false
                                 })
                             }
@@ -381,21 +283,14 @@ fun DetailsScreen(
                     Loading()
                 }
             } else {
-                val shown = if (ascending) list.asReversed() else list
                 LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                     item(key = "header") {
                         Header(
                             manga = m,
                             sourceLabel = source?.let { "${it.name} • ${langName(it.lang)}" }.orEmpty(),
                             inLibrary = inLibrary,
-                            // On ne demande confirmation que s'il y a un suivi à perdre.
-                            onToggle = { if (entry?.hasTracking() == true) confirmRemove = true else Library.toggle(m, chapters) },
-                            category = entry?.category,
-                            onCategory = { categoryDialog = true },
+                            onToggle = { Library.toggle(m, chapters) },
                         )
-                    }
-                    if (entry != null) {
-                        item(key = "tracking") { TrackingRow(entry) }
                     }
                     m.description?.let { desc ->
                         item(key = "desc") {
@@ -422,7 +317,6 @@ fun DetailsScreen(
                         }
                     }
                     item(key = "chapters_header") {
-                        val unread = list.count { it.id !in progress.read }
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -466,15 +360,12 @@ fun DetailsScreen(
                             Text("Aucun chapitre disponible.", modifier = Modifier.padding(16.dp))
                         }
                     }
-                    items(shown, key = { it.id }) { ch ->
-                        val id = downloadId(key, ch.id)
+                    items(shown, key = { it.id }, contentType = { "chapter" }) { ch ->
                         ChapterRow(
                             chapter = ch,
                             read = ch.id in progress.read,
                             lastPage = if (ch.id == progress.lastChapterId) progress.lastPage else 0,
                             isSelected = ch.id in selected,
-                            downloaded = id in downloaded,
-                            task = queue.firstOrNull { it.id == id },
                             onClick = {
                                 if (selected.isNotEmpty()) {
                                     selected = if (ch.id in selected) selected - ch.id else selected + ch.id
@@ -485,10 +376,6 @@ fun DetailsScreen(
                             onLongClick = {
                                 selected = if (ch.id in selected) selected - ch.id else selected + ch.id
                             },
-                            onDownload = { download(listOf(ch)) },
-                            onCancel = { Downloads.cancel(id) },
-                            onDelete = { Downloads.delete(key, listOf(ch.id)) },
-                            onRetry = { Downloads.retry(id) },
                         )
                     }
                 }
@@ -497,18 +384,12 @@ fun DetailsScreen(
     }
 }
 
-/** Vrai si retirer la série effacerait un suivi saisi par l'utilisateur. */
-private fun LibraryEntry.hasTracking() = category != null || rating > 0 || notes != null || link != null ||
-    status in setOf(ReadingStatus.COMPLETED, ReadingStatus.ON_HOLD, ReadingStatus.DROPPED)
-
 @Composable
 private fun Header(
     manga: Manga,
     sourceLabel: String,
     inLibrary: Boolean,
     onToggle: () -> Unit,
-    category: String?,
-    onCategory: () -> Unit,
 ) {
     Row(Modifier.padding(16.dp)) {
         AsyncImage(
@@ -541,11 +422,6 @@ private fun Header(
                 Spacer(Modifier.width(8.dp))
                 Text(if (inLibrary) "Dans la bibliothèque" else "Ajouter")
             }
-            if (inLibrary) {
-                TextButton(onClick = onCategory) {
-                    Text(if (category != null) "Catégorie : $category" else "Choisir une catégorie")
-                }
-            }
         }
     }
 }
@@ -557,49 +433,127 @@ private fun ChapterRow(
     read: Boolean,
     lastPage: Int,
     isSelected: Boolean,
-    downloaded: Boolean,
-    task: DownloadTask?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onDelete: () -> Unit,
-    onRetry: () -> Unit,
 ) {
-    val titleColor = if (read) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f) else Color.Unspecified
+    val titleColor = if (read) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.48f) else Color.Unspecified
+    val sub = remember(chapter.date, chapter.scanlator, read, lastPage) {
+        buildList(3) {
+            chapter.date?.let { add(formatDate(it)) }
+            chapter.scanlator?.let { add(it) }
+            if (!read && lastPage > 0) add("page ${lastPage + 1}")
+        }.joinToString(" • ")
+    }
     ListItem(
         headlineContent = {
             Text(chapter.title, maxLines = 2, overflow = TextOverflow.Ellipsis, color = titleColor)
         },
-        supportingContent = {
-            val parts = listOfNotNull(
-                chapter.date?.let { dateFormat.format(Date(it)) },
-                chapter.scanlator,
-                if (!read && lastPage > 0) "page ${lastPage + 1}" else null,
-            )
-            if (parts.isNotEmpty()) {
+        supportingContent = if (sub.isNotEmpty()) {
+            {
                 Text(
-                    parts.joinToString(" • "),
+                    sub,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (read) 0.4f else 1f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (read) 0.5f else 1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        },
-        trailingContent = {
-            DownloadIndicator(
-                downloaded = downloaded,
-                task = task,
-                onDownload = onDownload,
-                onCancel = onCancel,
-                onDelete = onDelete,
-                onRetry = onRetry,
-            )
+        } else {
+            null
         },
         colors = ListItemDefaults.colors(
             containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else Color.Transparent,
         ),
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    )
+}
+
+/** Cherche la même série dans les autres extensions installées et y transfère les chapitres lus. */
+@Composable
+private fun MigrateDialog(manga: Manga, onDismiss: () -> Unit, onMigrated: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var results by remember { mutableStateOf<List<Manga>?>(null) }
+    var working by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(manga.key) {
+        results = coroutineScope {
+            SourceManager.all.filter { it.id != manga.sourceId }.map { src ->
+                async {
+                    try {
+                        src.search(manga.title, 1).mangas.take(5)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!working) onDismiss() },
+        title = { Text("Changer de source") },
+        text = {
+            Column {
+                Text(
+                    "Choisis la même série sur une autre extension. Tes chapitres lus seront transférés.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val list = results
+                when {
+                    working || list == null -> Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { CircularProgressIndicator() }
+                    list.isEmpty() -> Text("Rien trouvé sur les autres sources.", modifier = Modifier.padding(top = 12.dp))
+                    else -> LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                        items(list, key = { it.key }) { m ->
+                            ListItem(
+                                leadingContent = {
+                                    AsyncImage(
+                                        model = m.cover,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .width(44.dp)
+                                            .aspectRatio(2f / 3f)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    )
+                                },
+                                headlineContent = { Text(m.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text(SourceManager.get(m.sourceId)?.name.orEmpty()) },
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        working = true
+                                        error = null
+                                        try {
+                                            val src = SourceManager.get(m.sourceId) ?: error("source introuvable")
+                                            val full = src.details(m.id).completedWith(m)
+                                            val chapters = src.chapters(m.id)
+                                            Library.migrate(manga.key, full, chapters)
+                                            onMigrated(full.key)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (e: Exception) {
+                                            error = e.message ?: e.toString()
+                                        } finally {
+                                            working = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                error?.let { Text("Erreur : $it", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("Fermer") } },
     )
 }

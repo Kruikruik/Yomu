@@ -5,8 +5,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -20,24 +18,19 @@ object Http {
         OkHttpClient.Builder()
             .dispatcher(Dispatcher().apply {
                 maxRequests = 64
-                maxRequestsPerHost = 12 // plusieurs pages d'un chapitre en parallèle
+                maxRequestsPerHost = 12
             })
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(40, TimeUnit.SECONDS)
-            // Même cookies que le navigateur intégré : les sessions ouvertes là-bas servent aussi ici.
+            // Même cookies que la WebView : les sessions Cloudflare servent aussi ici.
             .cookieJar(WebCookies)
             // Images des extensions Tachiyomi : chargées par le client de l'extension.
             .addInterceptor(com.yomu.reader.tachi.TachiImageInterceptor)
             .addInterceptor { chain ->
                 val req = chain.request()
-                val builder = req.newBuilder()
-                if (req.header("User-Agent") == null) builder.header("User-Agent", USER_AGENT)
-                // Les images de Webtoon (pstatic.net) exigent le Referer du site.
-                if (req.url.host.endsWith("pstatic.net") && req.header("Referer") == null) {
-                    builder.header("Referer", "https://www.webtoons.com/")
-                }
-                chain.proceed(builder.build())
+                if (req.header("User-Agent") != null) return@addInterceptor chain.proceed(req)
+                chain.proceed(req.newBuilder().header("User-Agent", USER_AGENT).build())
             }
             .build()
     }
@@ -49,27 +42,11 @@ object Http {
                 .apply { headers.forEach { (k, v) -> header(k, v) } }
                 .build()
             client.newCall(request).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body.string()
                 if (!resp.isSuccessful) throw IOException("Erreur HTTP ${resp.code}")
                 body
             }
         }
-
-    suspend fun postJson(url: HttpUrl, body: JSONObject): JSONObject {
-        val text = withContext(Dispatchers.IO) {
-            val request = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            client.newCall(request).execute().use { resp ->
-                val t = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful && !t.trimStart().startsWith("{")) throw IOException("Erreur HTTP ${resp.code}")
-                t
-            }
-        }
-        return withContext(Dispatchers.Default) { JSONObject(text) }
-    }
 
     suspend fun getJson(url: HttpUrl): JSONObject {
         val text = getString(url)

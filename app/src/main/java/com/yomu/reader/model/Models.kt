@@ -1,5 +1,8 @@
 package com.yomu.reader.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class Manga(
     val sourceId: String,
     val id: String,
@@ -28,6 +31,7 @@ data class Manga(
 
 fun keyOf(sourceId: String, mangaId: String): String = "$sourceId::$mangaId"
 
+@Immutable
 data class Chapter(
     val id: String,
     val title: String,
@@ -36,4 +40,5 @@ data class Chapter(
     val scanlator: String? = null,
 )
 
+@Immutable
 data class MangasPage(val mangas: List<Manga>, val hasNextPage: Boolean)

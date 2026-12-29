@@ -4,12 +4,12 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.runtime.Immutable
 import androidx.core.content.pm.PackageInfoCompat
 import com.yomu.reader.data.CrashLog
 import com.yomu.reader.net.Http
 import com.yomu.reader.source.READING_LANG
 import com.yomu.reader.source.Source
-import com.yomu.reader.source.inBackground
 import dalvik.system.DelegateLastClassLoader
 import dalvik.system.PathClassLoader
 import eu.kanade.tachiyomi.source.CatalogueSource
@@ -17,6 +17,9 @@ import eu.kanade.tachiyomi.source.SourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,9 +35,11 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import eu.kanade.tachiyomi.source.Source as TachiApiSource
 
 /** Un dépôt ajouté par l'utilisateur (formats « index.pb » et « index.min.json » de Tachiyomi/Mihon). */
+@Immutable
 data class TachiRepo(
     val baseUrl: String,
     val name: String,
@@ -46,6 +51,7 @@ data class TachiRepo(
 )
 
 /** Une extension proposée par un dépôt. */
+@Immutable
 data class AvailableExtension(
     val name: String,
     val pkgName: String,
@@ -63,6 +69,7 @@ data class AvailableExtension(
 )
 
 /** Une extension installée dans Yomu. */
+@Immutable
 data class InstalledTachiExtension(
     val pkgName: String,
     val name: String,
@@ -121,7 +128,21 @@ object TachiExtensions {
     private val _installed = MutableStateFlow<List<InstalledTachiExtension>>(emptyList())
     val installed: StateFlow<List<InstalledTachiExtension>> = _installed.asStateFlow()
 
+    /** Index O(1) id → source : évite un scan linéaire sur chaque image chargée. */
+    private val sourceIndex = AtomicReference<Map<String, TachiSource>>(emptyMap())
+
+    private fun updateInstalled(transform: (List<InstalledTachiExtension>) -> List<InstalledTachiExtension>) {
+        synchronized(lock) {
+            val next = transform(_installed.value)
+            _installed.value = next
+            val map = HashMap<String, TachiSource>()
+            next.forEach { ext -> ext.sources.forEach { map[it.id] = it } }
+            sourceIndex.set(map)
+        }
+    }
+
     /** Signatures approuvées à la main, sous la forme « paquet:empreinte ». */
+    @Volatile
     private var trusted: Set<String> = emptySet()
 
     fun init(context: Context) {
@@ -140,17 +161,17 @@ object TachiExtensions {
 
     // =================================================================== sources
 
-    /** Sources en anglais de toutes les extensions chargées. */
-    fun sources(): List<Source> = _installed.value.flatMap { ext -> ext.englishSources.map { it.inBackground() } }
+    /** Sources en anglais de toutes les extensions chargées (tournent déjà sur Dispatchers.IO). */
+    fun sources(): List<Source> = _installed.value.flatMap { it.englishSources }
 
     /** Toutes langues confondues, pour qu'une série déjà dans la bibliothèque reste lisible. */
-    fun sourceById(id: String): Source? = tachiSource(id)?.inBackground()
+    fun sourceById(id: String): Source? = tachiSource(id)
 
     /** Attend (3 s max) le chargement initial, pour que la bibliothèque retrouve ses sources au démarrage. */
     fun tachiSource(id: String): TachiSource? {
         if (!id.startsWith("tachi-")) return null
         if (loaded.count > 0) loaded.await(3, TimeUnit.SECONDS)
-        return _installed.value.firstNotNullOfOrNull { ext -> ext.sources.firstOrNull { it.id == id } }
+        return sourceIndex.get()[id]
     }
 
     // =================================================================== dépôts
@@ -362,7 +383,7 @@ object TachiExtensions {
             }
         }
         val loadedExt = loadFile(File(extDir, "$pkg.ext"))
-        _installed.update { list -> (list.filterNot { it.pkgName == pkg } + loadedExt).sortedBy { it.name.lowercase() } }
+        updateInstalled { list -> (list.filterNot { it.pkgName == pkg } + loadedExt).sortedBy { it.name.lowercase() } }
         return if (loadedExt.error == null) InstallResult.Done else InstallResult.Failed(loadedExt.error)
     }
 
@@ -378,18 +399,26 @@ object TachiExtensions {
             trusted = trusted.filterNot { it.startsWith("$pkgName:") }.toSet()
         }
         writeState()
-        _installed.update { list -> list.filterNot { it.pkgName == pkgName } }
+        updateInstalled { list -> list.filterNot { it.pkgName == pkgName } }
     }
 
     // =================================================================== chargement
 
-    private fun reloadInstalled() {
+    private suspend fun reloadInstalled() {
         val files = extDir.listFiles { f -> f.isFile && f.extension == "ext" }.orEmpty()
-        val list = files.map { f ->
-            if (f.canWrite()) f.setReadOnly()
-            loadFile(f)
+        if (files.isEmpty()) {
+            updateInstalled { emptyList() }
+            return
         }
-        _installed.value = list.sortedBy { it.name.lowercase() }
+        val list = coroutineScope {
+            files.map { f ->
+                async {
+                    if (f.canWrite()) f.setReadOnly()
+                    loadFile(f)
+                }
+            }.awaitAll()
+        }
+        updateInstalled { list.sortedBy { it.name.lowercase() } }
     }
 
     private fun loadFile(file: File): InstalledTachiExtension {

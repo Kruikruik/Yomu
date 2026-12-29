@@ -14,7 +14,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -40,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,15 +61,23 @@ import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** Onglet « Dépôts & Extensions » : dépôts Tachiyomi/Mihon, extensions disponibles et installées. */
+/** Onglet « Extensions » : dépôts Tachiyomi/Mihon, extensions disponibles et installées. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TachiScreen(onBack: () -> Unit) {
+fun TachiScreen() {
     val scope = rememberCoroutineScope()
     val repos by TachiExtensions.repos.collectAsState()
     val installed by TachiExtensions.installed.collectAsState()
 
-    var tab by rememberSaveable { mutableStateOf(if (repos.isEmpty()) 2 else 0) }
+    var tab by rememberSaveable {
+        mutableIntStateOf(
+            when {
+                repos.isEmpty() -> 2
+                installed.isEmpty() -> 1
+                else -> 0
+            }
+        )
+    }
     var available by remember { mutableStateOf<List<AvailableExtension>?>(null) }
     var repoErrors by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -121,10 +129,7 @@ fun TachiScreen(onBack: () -> Unit) {
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text("Dépôts & Extensions") },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour") }
-                    },
+                    title = { Text("Extensions") },
                     actions = {
                         IconButton(onClick = { refresh() }, enabled = !loading) {
                             Icon(Icons.Default.Refresh, contentDescription = "Actualiser")
@@ -193,7 +198,7 @@ fun TachiScreen(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { toUninstall = null },
             title = { Text("Désinstaller ${ext.name} ?") },
-            text = { Text("Les séries de ses sources dans ta bibliothèque ne pourront plus être mises à jour (les chapitres téléchargés restent lisibles).") },
+            text = { Text("Les séries de ses sources dans ta bibliothèque ne pourront plus être mises à jour ni lues.") },
             confirmButton = {
                 TextButton(onClick = {
                     TachiExtensions.uninstall(ext.pkgName)
@@ -227,9 +232,11 @@ private fun InstalledTab(
         EmptyText("Aucune extension installée. Ajoute un dépôt, puis installe des extensions depuis l'onglet « Disponibles ».")
         return
     }
+    val availableByPkg = remember(available) { available.associateBy { it.pkgName } }
     LazyColumn {
-        items(installed, key = { it.pkgName }) { ext ->
-            val update = available.firstOrNull { it.pkgName == ext.pkgName && it.versionCode > ext.versionCode }
+        items(installed, key = { it.pkgName }, contentType = { "installed" }) { ext ->
+            val remote = availableByPkg[ext.pkgName]
+            val update = remote?.takeIf { it.versionCode > ext.versionCode }
             ListItem(
                 headlineContent = { Text(ext.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
@@ -247,7 +254,7 @@ private fun InstalledTab(
                         }
                     }
                 },
-                leadingContent = { ExtIcon(available.firstOrNull { it.pkgName == ext.pkgName }?.iconUrl) },
+                leadingContent = { ExtIcon(remote?.iconUrl) },
                 trailingContent = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         when {
@@ -290,15 +297,17 @@ private fun AvailableTab(
 
     var query by rememberSaveable { mutableStateOf("") }
     var showNsfw by rememberSaveable { mutableStateOf(false) }
+    val installedByPkg = remember(installed) { installed.associateBy { it.pkgName } }
     val filtered = remember(available, query, showNsfw) {
+        val q = query.trim()
         available.filter { e ->
             e.english && (showNsfw || !e.nsfw) &&
-                (query.isBlank() || e.name.contains(query, true) || e.sourceNames.any { it.contains(query, true) })
+                (q.isEmpty() || e.name.contains(q, true) || e.sourceNames.any { it.contains(q, true) })
         }
     }
 
     LazyColumn {
-        item {
+        item(key = "header") {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -323,8 +332,8 @@ private fun AvailableTab(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        items(filtered, key = { it.repo.baseUrl + "/" + it.pkgName }) { ext ->
-            val current = installed.firstOrNull { it.pkgName == ext.pkgName }
+        items(filtered, key = { it.repo.baseUrl + "/" + it.pkgName }, contentType = { "available" }) { ext ->
+            val current = installedByPkg[ext.pkgName]
             val compatible = ext.libVersion != null && ext.libVersion in TachiExtensions.SUPPORTED_LIB_VERSIONS
             ListItem(
                 headlineContent = { Text(ext.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -381,7 +390,7 @@ private fun ReposTab(onAdded: () -> Unit, onMessage: (String) -> Unit) {
     }
 
     LazyColumn {
-        item {
+        item(key = "add") {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = url,
@@ -404,7 +413,7 @@ private fun ReposTab(onAdded: () -> Unit, onMessage: (String) -> Unit) {
             }
             HorizontalDivider()
         }
-        items(repos, key = { it.baseUrl }) { repo ->
+        items(repos, key = { it.baseUrl }, contentType = { "repo" }) { repo ->
             ListItem(
                 headlineContent = { Text(repo.name) },
                 supportingContent = {

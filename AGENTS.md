@@ -1,6 +1,6 @@
 # Yomu — résumé du projet pour les IA de code
 
-Yomu est une appli Android (Kotlin + Jetpack Compose) pour lire webtoons et mangas, dans l'esprit de Tachiyomi, en plus léger.
+Yomu est une appli Android (Kotlin + Jetpack Compose) minimaliste et légère pour lire webtoons et mangas avec des extensions Tachiyomi/Mihon.
 Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur en français, simplement.
 
 ## Règles à respecter
@@ -13,52 +13,36 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Dis clairement ce qui a été vérifié et ce qui ne l'a pas été. Il n'y a aucun test automatique : une compilation réussie ne prouve pas que ça marche sur le téléphone.
 
 ## Choix de l'utilisateur
+- Appli la plus légère et fluide possible : uniquement **lire** et **gérer les extensions** (pas de téléchargements hors-ligne, pas de tâches de fond/WorkManager, pas de suivi/notes/stats/favoris/imports externes/fichiers locaux/sources intégrées).
 - Scans en anglais uniquement : `READING_LANG` dans `Source.kt`. Les sources d'autres langues sont masquées, mais restent lisibles si une série de la bibliothèque les utilise.
-- Lecture de haut en bas (mode Webtoon) par défaut.
-- Appli rapide et légère, avec mise à jour depuis GitHub dans l'appli.
-- Aucune extension ni aucun dépôt d'extensions préinstallé, et aucune source intégrée proposée : seulement ce que l'utilisateur installe. MangaDex et Webtoon intégrés ne servent plus qu'aux séries déjà en bibliothèque (`SourceManager.retired`) : ne pas les supprimer.
+- Lecture de haut en bas (mode Webtoon en continu) par défaut ; modes Manga et Pages + zoom conservés.
+- Mise à jour depuis GitHub dans l'appli.
+- Aucune extension ni aucun dépôt préinstallé : seulement ce que l'utilisateur ajoute dans l'onglet Extensions.
 
 ## Technique
-- compileSdk/targetSdk 35, minSdk 26, JDK 17, Kotlin 2.4.21, AGP 8.7.3, OkHttp 5.3.2 (la 5.4 exige compileSdk 36), Coil 2.7.0, jsoup, WorkManager.
+- compileSdk/targetSdk 35, minSdk 26, JDK 17, Kotlin 2.4.21, AGP 8.7.3, OkHttp 5.3.2 (la 5.4 exige compileSdk 36), Coil 2.7.0, jsoup (requis par les extensions).
 - Version : `2.0.<numéro de build GitHub>`, calculée dans `app/build.gradle.kts`. Ne pas la modifier à la main.
 - La version publiée passe par R8 : une classe utilisée par réflexion ou par les extensions doit être gardée dans `app/proguard-rules.pro`.
-- Pas de base de données : fichiers JSON dans `filesDir` (`library.json`, `chapters.json`, `bookmarks.json`, `extensions-state.json`, `tachi-state.json`, `tachi-memo/`) et SharedPreferences `yomu`.
-- `library.json` est lu tout de suite au démarrage, exprès : en arrière-plan, une sauvegarde ou un ajout précoce écraserait la bibliothèque.
-- `Library.storedChapters` ne doit pas être limité : la détection des nouveaux chapitres compare avec ces listes.
+- Pas de base de données ni de WorkManager : fichiers JSON dans `filesDir` (`library.json`, `chapters.json`, `tachi-state.json`, `tachi-memo/`) et SharedPreferences `yomu`.
+- `library.json` est lu tout de suite au démarrage, exprès : en arrière-plan, une sauvegarde ou un ajout précoce écraserait la bibliothèque. Les écritures pendant le défilement sont regroupées (2,5 s) puis forcées dans `MainActivity.onStop()` et à la sortie du lecteur (`Library.flushSave()`).
+- `Library.storedChapters` ne doit pas être limité : la détection des nouveaux chapitres compare avec ces listes. En revanche, `MangaCache` et `ChapterCache` sont des LRU bornés.
 - Vérification lancée depuis un écran : `Library.refreshFromScreen()`, sinon elle s'arrête quand on change d'écran.
+- Lecteur : `PageImage` utilise `AsyncImage` (sans sous-composition) avec `buildPageRequest()` partagé avec le préchargement mémoire (+1..+3 en RAM à la largeur d'écran, +4..+6 sur disque) ; ne pas passer `currentPage` en `initialPage` au lecteur (provoquerait une recomposition à chaque page).
 - Compiler sur le PC (facultatif, demande JDK 17 + SDK Android) : `.\gradlew.bat assembleRelease`.
 
 ## Où trouver quoi (`app/src/main/java/`)
-- `com/yomu/reader/YomuApplication.kt` : démarrage. L'ordre compte, les extensions sont chargées avant `Library`.
-- `com/yomu/reader/source/` : interface `Source`, `SourceManager`, fichiers locaux, anciennes sources intégrées (MangaDex, Webtoon).
-- `com/yomu/reader/extension/` : extensions JSON importées par l'utilisateur. Format dans `docs/extensions.md`.
-- `com/yomu/reader/tachi/` : dépôts et extensions APK Tachiyomi/Mihon, adaptés à l'interface `Source`.
+- `com/yomu/reader/YomuApplication.kt` : démarrage (extensions avant `Library`) et config Coil (cache disque 200 Mo, cache RAM 20 %, `okHttpClient` différé).
+- `com/yomu/reader/source/` : interface `Source`, `SourceManager`.
+- `com/yomu/reader/tachi/` : dépôts (`index.pb` et `index.min.json`) et extensions APK Tachiyomi/Mihon, adaptés à `Source` avec index O(1).
 - `eu/kanade/tachiyomi/`, `mihon/`, `tachiyomi/` : API reprise de Mihon (Apache 2.0). Les extensions en dépendent : ne pas renommer ni « nettoyer ».
-- `com/yomu/reader/data/` : bibliothèque, téléchargements, imports, sauvegardes, mises à jour, journal des erreurs.
-- `com/yomu/reader/ui/` : écrans. Navigation dans `Root.kt`, lecteur dans `ReaderScreen.kt`, réglages dans `MoreScreen.kt`.
+- `com/yomu/reader/data/` : bibliothèque (`Library`), caches LRU (`Cache`), réglages (`Prefs`), mise à jour (`AppUpdater`), journal des erreurs (`CrashLog`).
+- `com/yomu/reader/ui/` : 4 onglets dans `Root.kt` (`Biblio`, `Explorer`, `Extensions`, `Réglages`), lecteur dans `ReaderScreen.kt`, mini-WebView Cloudflare dans `WebViewScreen.kt`.
 
-## État (décembre 2026)
-Fait :
-- bibliothèque avec catégories, statuts, notes et statistiques ; historique et nouveautés ;
-- lecteur en 3 modes, webtoon en continu, touches de volume, recadrage des bords ;
-- téléchargements en arrière-plan, notifications de nouveaux chapitres ;
-- imports Tachiyomi/Mihon, MyAnimeList, AniList et listes de titres ; liste « À retrouver » ;
-- sauvegarde automatique ; navigateur intégré avec favoris et cookies ;
-- extensions JSON, puis dépôts et extensions Tachiyomi/Mihon (`index.pb` et `index.min.json`).
-
-Connu :
-- MANGA Plus a été retiré : le site refusait l'accès (403).
+## Connu
 - Certains dépôts d'extensions réservent l'accès à Mihon. C'est leur choix, pas un bug de Yomu.
 - Les extensions keiyoushi vérifient par leur nom que `UncaughtExceptionInterceptor`, `UserAgentInterceptor` et `CloudflareInterceptor` sont dans le client de `NetworkHelper` : ne pas les renommer.
-- Vérification Cloudflare : jamais résolue automatiquement (choix du projet). Un message invite à la faire dans le navigateur intégré.
+- Vérification Cloudflare : jamais résolue automatiquement (choix du projet). Un bouton ouvre la mini-WebView intégrée (cookies partagés).
 - QuickJS et `imagedecoder` ne sont pas fournis : les quelques extensions qui en ont besoin affichent une erreur.
 
-Idées évoquées, pas faites :
-- interface : accès direct à la file de téléchargement, erreurs réseau en français simple, bouton « Continuer » plus grand sur les couvertures, contraste des chapitres lus ;
-- message clair quand un dépôt d'extensions n'accepte que Mihon ;
-- synchro AniList dans les deux sens (seul l'import existe) ;
-- mode double page ;
-- vraie base de données à la place du JSON, utile pour une très grosse bibliothèque.
-
 ## Déboguer
-Demander à l'utilisateur le journal des erreurs de l'appli : Plus → Diagnostic, puis copier.
+Demander à l'utilisateur le journal des erreurs de l'appli : Réglages → Journal des erreurs, puis copier.
