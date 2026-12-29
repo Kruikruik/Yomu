@@ -71,7 +71,13 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             val pending = PendingIntent.getActivity(
                 context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            val text = result.mangas.joinToString(", ")
+            // Notification résumée : au-delà de 3 séries, on liste les trois premières.
+            val names = result.mangas.distinct()
+            val text = when {
+                names.isEmpty() -> "Ouvre Yomu pour voir les nouveautés."
+                names.size <= 3 -> names.joinToString(", ")
+                else -> names.take(3).joinToString(", ") + " et " + (names.size - 3) + " autres séries"
+            }
             val notification = NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle(

@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ReadingStatus(val label: String) {
@@ -78,6 +77,12 @@ fun splitKey(key: String): Pair<String, String> = key.substringBefore("::") to k
 object Library {
     private const val MAX_UPDATES = 400
 
+    /** Séries dont on garde les chapitres en mémoire ; les plus anciennes sont rechargées à la demande. */
+    private const val MAX_STORED_CHAPTERS = 300
+
+    /** File de téléchargement automatique : au-delà, on n'enfile plus de chapitres tout seuls. */
+    private const val MAX_AUTO_DOWNLOADS = 100
+
     private lateinit var file: File
     private lateinit var chaptersFile: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -128,7 +133,7 @@ object Library {
                 }
             }
         }
-        _entries.update { list ->
+        updateEntries { list ->
             list.map {
                 if (it.manga.key == manga.key) it.copy(status = p.status ?: it.status, rating = if (p.rating > 0) p.rating else it.rating) else it
             }
@@ -139,24 +144,52 @@ object Library {
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
-    private val storedChapters = ConcurrentHashMap<String, List<Chapter>>()
+    /** Listes de chapitres en mémoire, bornées aux séries les plus récemment utilisées. */
+    private val storedChapters: MutableMap<String, List<Chapter>> =
+        java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<Chapter>>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Chapter>>): Boolean =
+                size > MAX_STORED_CHAPTERS
+        })
+
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     fun init(context: Context) {
         file = File(context.filesDir, "library.json")
         chaptersFile = File(context.filesDir, "chapters.json")
-        if (file.exists()) runCatching { load(JSONObject(file.readText())) }
-        // Le gros fichier des chapitres se charge en arrière-plan : démarrage plus rapide.
+        // Les deux fichiers se chargent en arrière-plan : démarrage plus rapide.
+        // Pendant ce temps, l'écran Bibliothèque affiche « Chargement… ».
         scope.launch {
+            if (_entries.value.isEmpty() && file.exists()) runCatching { load(JSONObject(file.readText())) }
             if (chaptersFile.exists()) runCatching { loadChapters(JSONObject(chaptersFile.readText())) }
-            storedChapters.forEach { (k, v) -> ChapterCache.putIfAbsent(k, v) }
+            synchronized(storedChapters) {
+                storedChapters.forEach { (k, v) -> ChapterCache.putIfAbsent(k, v) }
+            }
+            _loaded.value = true
         }
     }
 
     // ------------------------------------------------------------ lecture
 
-    fun get(key: String): LibraryEntry? = _entries.value.firstOrNull { it.manga.key == key }
+    /** Index des séries par clé, reconstruit à chaque modification : get/contains instantanés. */
+    private val index = java.util.concurrent.atomic.AtomicReference<Map<String, LibraryEntry>>(emptyMap())
+    private val entriesLock = Any()
 
-    fun contains(key: String): Boolean = get(key) != null
+    private fun reindex() {
+        index.set(_entries.value.associateBy { it.manga.key })
+    }
+
+    /** Mise à jour de la liste ET de l'index sous le même verrou : pas d'index périmé. */
+    private fun updateEntries(transform: (List<LibraryEntry>) -> List<LibraryEntry>) {
+        synchronized(entriesLock) {
+            _entries.update(transform)
+            reindex()
+        }
+    }
+
+    fun get(key: String): LibraryEntry? = index.get()[key]
+
+    fun contains(key: String): Boolean = index.get().containsKey(key)
 
     fun mangaFor(key: String): Manga? = get(key)?.manga ?: _mangas.value[key] ?: MangaCache.get(key)
 
@@ -179,12 +212,12 @@ object Library {
 
     fun toggle(manga: Manga, chapters: List<Chapter>?) {
         if (contains(manga.key)) {
-            _entries.update { list -> list.filterNot { it.manga.key == manga.key } }
+            updateEntries { list -> list.filterNot { it.manga.key == manga.key } }
             storedChapters.remove(manga.key)
         } else {
             val started = _progress.value[manga.key]?.let { it.read.isNotEmpty() || it.lastChapterId != null } == true
             val status = if (started) ReadingStatus.READING else ReadingStatus.PLANNED
-            _entries.update { list -> list + LibraryEntry(manga, System.currentTimeMillis(), status = status) }
+            updateEntries { list -> list + LibraryEntry(manga, System.currentTimeMillis(), status = status) }
             rememberManga(manga)
             matchPending(manga, chapters)
             if (chapters != null) {
@@ -201,7 +234,7 @@ object Library {
         MangaCache.put(manga)
         if (_mangas.value.containsKey(manga.key)) rememberManga(manga)
         if (!contains(manga.key)) return
-        _entries.update { list -> list.map { if (it.manga.key == manga.key) it.copy(manga = manga) else it } }
+        updateEntries { list -> list.map { if (it.manga.key == manga.key) it.copy(manga = manga) else it } }
         save()
     }
 
@@ -224,7 +257,10 @@ object Library {
                 val items = fresh.map { UpdateItem(key, it.id, it.title, now) }
                 _updates.update { list -> (items + list).distinctBy { it.key + "|" + it.chapterId }.take(MAX_UPDATES) }
                 // Téléchargement automatique des nouveaux chapitres (réglage dans Plus).
-                if (Prefs.autoDownload) get(key)?.manga?.let { Downloads.enqueue(it, fresh.take(10).reversed()) }
+                // Garde-fou : on n'enfile plus rien tant que la file n'est pas vidée un peu.
+                if (Prefs.autoDownload && Downloads.queue.value.size < MAX_AUTO_DOWNLOADS) {
+                    get(key)?.manga?.let { Downloads.enqueue(it, fresh.take(10).reversed()) }
+                }
             }
         }
         recomputeUnread(key)
@@ -237,7 +273,7 @@ object Library {
         val chapters = storedChapters[key] ?: ChapterCache.get(key) ?: return
         val read = _progress.value[key]?.read ?: emptySet()
         val unread = chapters.count { it.id !in read }
-        _entries.update { list -> list.map { if (it.manga.key == key) it.copy(unread = unread) else it } }
+        updateEntries { list -> list.map { if (it.manga.key == key) it.copy(unread = unread) else it } }
     }
 
     suspend fun refreshAll(): RefreshResult = refreshMutex.withLock {
@@ -324,7 +360,7 @@ object Library {
     }
 
     private fun updateEntry(key: String, change: (LibraryEntry) -> LibraryEntry) {
-        _entries.update { list -> list.map { if (it.manga.key == key) change(it) else it } }
+        updateEntries { list -> list.map { if (it.manga.key == key) change(it) else it } }
         save()
     }
 
@@ -370,7 +406,7 @@ object Library {
         storedChapters[manga.key] = chapters
         storedChapters.remove(oldKey)
         rememberManga(manga)
-        _entries.update { list ->
+        updateEntries { list ->
             list.filterNot { it.manga.key == oldKey || it.manga.key == manga.key } +
                 old.copy(manga = manga)
         }
@@ -390,7 +426,7 @@ object Library {
 
     fun setCategory(key: String, category: String?) {
         val c = category?.trim()?.ifEmpty { null }
-        _entries.update { list -> list.map { if (it.manga.key == key) it.copy(category = c) else it } }
+        updateEntries { list -> list.map { if (it.manga.key == key) it.copy(category = c) else it } }
         save()
     }
 
@@ -422,7 +458,7 @@ object Library {
         if (!contains(manga.key)) {
             val added = if (addedAt > 0) addedAt else System.currentTimeMillis()
             val st = status ?: if (readIds.isEmpty()) ReadingStatus.PLANNED else ReadingStatus.READING
-            _entries.update { it + LibraryEntry(manga, added, status = st, rating = rating.coerceIn(0, 10)) }
+            updateEntries { it + LibraryEntry(manga, added, status = st, rating = rating.coerceIn(0, 10)) }
         }
         rememberManga(manga)
         storedChapters[manga.key] = chapters
@@ -451,7 +487,7 @@ object Library {
         val imported = parseEntries(json)
         val existing = _entries.value.map { it.manga.key }.toSet()
         val added = imported.filter { it.manga.key !in existing }
-        _entries.update { it + added }
+        updateEntries { it + added }
         val importedProgress = parseProgress(json)
         _progress.update { map ->
             val out = map.toMutableMap()
@@ -499,11 +535,13 @@ object Library {
             delay(1000)
             val obj = JSONObject()
             val keys = _entries.value.map { it.manga.key }.toSet()
-            storedChapters.forEach { (k, list) ->
-                if (k in keys) {
-                    val arr = JSONArray()
-                    list.forEach { arr.put(chapterToJson(it)) }
-                    obj.put(k, arr)
+            synchronized(storedChapters) {
+                storedChapters.forEach { (k, list) ->
+                    if (k in keys) {
+                        val arr = JSONArray()
+                        list.forEach { arr.put(chapterToJson(it)) }
+                        obj.put(k, arr)
+                    }
                 }
             }
             writeAtomic(chaptersFile, obj.toString())
@@ -566,7 +604,10 @@ object Library {
     }
 
     private fun load(json: JSONObject) {
-        _entries.value = parseEntries(json)
+        synchronized(entriesLock) {
+            _entries.value = parseEntries(json)
+            reindex()
+        }
         _progress.value = parseProgress(json)
         _mangas.value = parseMangas(json)
         val arr = json.optJSONArray("updates") ?: JSONArray()

@@ -68,6 +68,7 @@ fun LibraryScreen(
     var showPending by remember { mutableStateOf(false) }
     if (showPending) PendingDialog(pending, onSearch = { showPending = false; onSearch(it) }, onDismiss = { showPending = false })
     val entries by Library.entries.collectAsState()
+    val libraryLoaded by Library.loaded.collectAsState()
     val progress by Library.progress.collectAsState()
     val downloaded by Downloads.downloaded.collectAsState()
     val refreshing by Library.refreshing.collectAsState()
@@ -265,6 +266,7 @@ fun LibraryScreen(
             }
             Box(Modifier.fillMaxSize()) {
             when {
+                !libraryLoaded -> CenterMessage("Chargement…")
                 entries.isEmpty() ->
                     CenterMessage("Ta bibliothèque est vide.\nVa dans Explorer et ajoute des séries avec ♥.")
                 shown.isEmpty() -> CenterMessage("Aucune série ne correspond.")
