@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ReadingStatus(val label: String) {
@@ -77,17 +78,14 @@ fun splitKey(key: String): Pair<String, String> = key.substringBefore("::") to k
 object Library {
     private const val MAX_UPDATES = 400
 
-    /** Séries dont on garde les chapitres en mémoire ; les plus anciennes sont rechargées à la demande. */
-    private const val MAX_STORED_CHAPTERS = 300
-
-    /** File de téléchargement automatique : au-delà, on n'enfile plus de chapitres tout seuls. */
-    private const val MAX_AUTO_DOWNLOADS = 100
-
     private lateinit var file: File
     private lateinit var chaptersFile: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var saveJob: Job? = null
     private var chaptersSaveJob: Job? = null
+
+    /** Chargement de chapters.json : à attendre avant de comparer ou de réécrire les chapitres. */
+    private var chaptersLoadJob: Job? = null
     private val writeLock = Any()
     private val refreshMutex = Mutex()
 
@@ -144,28 +142,19 @@ object Library {
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
-    /** Listes de chapitres en mémoire, bornées aux séries les plus récemment utilisées. */
-    private val storedChapters: MutableMap<String, List<Chapter>> =
-        java.util.Collections.synchronizedMap(object : LinkedHashMap<String, List<Chapter>>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Chapter>>): Boolean =
-                size > MAX_STORED_CHAPTERS
-        })
-
-    private val _loaded = MutableStateFlow(false)
-    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+    /** Toutes les séries, sans limite : sert à repérer les nouveaux chapitres et à écrire chapters.json. */
+    private val storedChapters = ConcurrentHashMap<String, List<Chapter>>()
 
     fun init(context: Context) {
         file = File(context.filesDir, "library.json")
         chaptersFile = File(context.filesDir, "chapters.json")
-        // Les deux fichiers se chargent en arrière-plan : démarrage plus rapide.
-        // Pendant ce temps, l'écran Bibliothèque affiche « Chargement… ».
-        scope.launch {
-            if (_entries.value.isEmpty() && file.exists()) runCatching { load(JSONObject(file.readText())) }
+        // Chargé tout de suite, exprès : une sauvegarde ou un ajout fait avant la fin du chargement
+        // écraserait la bibliothèque.
+        if (file.exists()) runCatching { load(JSONObject(file.readText())) }
+        // Le gros fichier des chapitres se charge en arrière-plan : démarrage plus rapide.
+        chaptersLoadJob = scope.launch {
             if (chaptersFile.exists()) runCatching { loadChapters(JSONObject(chaptersFile.readText())) }
-            synchronized(storedChapters) {
-                storedChapters.forEach { (k, v) -> ChapterCache.putIfAbsent(k, v) }
-            }
-            _loaded.value = true
+            storedChapters.forEach { (k, v) -> ChapterCache.putIfAbsent(k, v) }
         }
     }
 
@@ -257,10 +246,7 @@ object Library {
                 val items = fresh.map { UpdateItem(key, it.id, it.title, now) }
                 _updates.update { list -> (items + list).distinctBy { it.key + "|" + it.chapterId }.take(MAX_UPDATES) }
                 // Téléchargement automatique des nouveaux chapitres (réglage dans Plus).
-                // Garde-fou : on n'enfile plus rien tant que la file n'est pas vidée un peu.
-                if (Prefs.autoDownload && Downloads.queue.value.size < MAX_AUTO_DOWNLOADS) {
-                    get(key)?.manga?.let { Downloads.enqueue(it, fresh.take(10).reversed()) }
-                }
+                if (Prefs.autoDownload) get(key)?.manga?.let { Downloads.enqueue(it, fresh.take(10).reversed()) }
             }
         }
         recomputeUnread(key)
@@ -281,6 +267,7 @@ object Library {
         val total = AtomicInteger(0)
         val names = java.util.Collections.synchronizedList(mutableListOf<String>())
         try {
+            chaptersLoadJob?.join() // sans les anciennes listes, les nouveaux chapitres passeraient inaperçus
             // Une file par source, toutes les sources en parallèle : beaucoup plus rapide.
             coroutineScope {
                 _entries.value.groupBy { it.manga.sourceId }.map { (sourceId, list) ->
@@ -533,15 +520,14 @@ object Library {
         chaptersSaveJob?.cancel()
         chaptersSaveJob = scope.launch {
             delay(1000)
+            chaptersLoadJob?.join()
             val obj = JSONObject()
             val keys = _entries.value.map { it.manga.key }.toSet()
-            synchronized(storedChapters) {
-                storedChapters.forEach { (k, list) ->
-                    if (k in keys) {
-                        val arr = JSONArray()
-                        list.forEach { arr.put(chapterToJson(it)) }
-                        obj.put(k, arr)
-                    }
+            storedChapters.forEach { (k, list) ->
+                if (k in keys) {
+                    val arr = JSONArray()
+                    list.forEach { arr.put(chapterToJson(it)) }
+                    obj.put(k, arr)
                 }
             }
             writeAtomic(chaptersFile, obj.toString())
