@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -140,7 +142,13 @@ fun LibraryScreen(
                     }
                     Box {
                         IconButton(onClick = { menu = true }) {
-                            Icon(YomuIcons.FilterList, contentDescription = "Trier et filtrer")
+                            // Ces filtres restent actifs après la fermeture de l'appli : la pastille le rappelle.
+                            BadgedBox(badge = { if (onlyUnread || onlyDownloaded) Badge() }) {
+                                Icon(
+                                    YomuIcons.FilterList,
+                                    contentDescription = if (onlyUnread || onlyDownloaded) "Trier et filtrer (filtre actif)" else "Trier et filtrer",
+                                )
+                            }
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             Text(
@@ -191,7 +199,7 @@ fun LibraryScreen(
                     } else {
                         IconButton(onClick = {
                             scope.launch {
-                                val r = Library.refreshAll()
+                                val r = Library.refreshFromScreen()
                                 snackbar.showSnackbar(
                                     when (r.newChapters) {
                                         0 -> "Pas de nouveaux chapitres"
@@ -267,7 +275,16 @@ fun LibraryScreen(
             when {
                 entries.isEmpty() ->
                     CenterMessage("Ta bibliothèque est vide.\nVa dans Explorer et ajoute des séries avec ♥.")
-                shown.isEmpty() -> CenterMessage("Aucune série ne correspond.")
+                shown.isEmpty() -> CenterMessage("Aucune série ne correspond à ta recherche ou à tes filtres.", "Tout afficher") {
+                    query = ""
+                    searching = false
+                    statusFilter = null
+                    category = null
+                    onlyUnread = false
+                    onlyDownloaded = false
+                    Prefs.filterUnread = false
+                    Prefs.filterDownloaded = false
+                }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Adaptive(110.dp),
                     contentPadding = PaddingValues(8.dp),

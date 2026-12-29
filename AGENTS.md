@@ -23,6 +23,9 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Version : `2.0.<numéro de build GitHub>`, calculée dans `app/build.gradle.kts`. Ne pas la modifier à la main.
 - La version publiée passe par R8 : une classe utilisée par réflexion ou par les extensions doit être gardée dans `app/proguard-rules.pro`.
 - Pas de base de données : fichiers JSON dans `filesDir` (`library.json`, `chapters.json`, `bookmarks.json`, `extensions-state.json`, `tachi-state.json`, `tachi-memo/`) et SharedPreferences `yomu`.
+- `library.json` est lu tout de suite au démarrage, exprès : en arrière-plan, une sauvegarde ou un ajout précoce écraserait la bibliothèque.
+- `Library.storedChapters` ne doit pas être limité : la détection des nouveaux chapitres compare avec ces listes.
+- Vérification lancée depuis un écran : `Library.refreshFromScreen()`, sinon elle s'arrête quand on change d'écran.
 - Compiler sur le PC (facultatif, demande JDK 17 + SDK Android) : `.\gradlew.bat assembleRelease`.
 
 ## Où trouver quoi (`app/src/main/java/`)
@@ -51,6 +54,7 @@ Connu :
 - QuickJS et `imagedecoder` ne sont pas fournis : les quelques extensions qui en ont besoin affichent une erreur.
 
 Idées évoquées, pas faites :
+- interface : accès direct à la file de téléchargement, erreurs réseau en français simple, bouton « Continuer » plus grand sur les couvertures, contraste des chapitres lus ;
 - message clair quand un dépôt d'extensions n'accepte que Mihon ;
 - synchro AniList dans les deux sens (seul l'import existe) ;
 - mode double page ;

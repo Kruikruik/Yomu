@@ -288,6 +288,7 @@ fun YomuRoot(startTab: String? = null) {
                     sourceId = entry.arguments?.getString("sourceId").orEmpty(),
                     onBack = { nav.popBackStack() },
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
+                    onOpenWeb = { url -> nav.navigate(webRoute(url)) },
                 )
             }
             composable("manga/{sourceId}/{mangaId}") { entry ->
@@ -302,6 +303,7 @@ fun YomuRoot(startTab: String? = null) {
                         nav.popBackStack()
                         nav.openManga(key)
                     },
+                    onOpenWeb = { url -> nav.navigate(webRoute(url)) },
                 )
             }
             composable("reader/{sourceId}/{mangaId}/{chapterId}") { entry ->
@@ -310,6 +312,7 @@ fun YomuRoot(startTab: String? = null) {
                     mangaId = entry.arguments?.getString("mangaId").orEmpty(),
                     initialChapterId = entry.arguments?.getString("chapterId").orEmpty(),
                     onBack = { nav.popBackStack() },
+                    onOpenWeb = { url -> nav.navigate(webRoute(url)) },
                 )
             }
         }

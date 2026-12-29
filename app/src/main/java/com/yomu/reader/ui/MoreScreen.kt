@@ -23,6 +23,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -82,6 +85,13 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}, onExtensions:
     var interval by remember { mutableStateOf(Prefs.updateInterval) }
     var intervalMenu by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it, duration = SnackbarDuration.Long)
+            message = null
+        }
+    }
     var dlSize by remember { mutableLongStateOf(0L) }
     var confirmDeleteAll by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
@@ -219,10 +229,15 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}, onExtensions:
                 }) { Text("Copier") }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    com.yomu.reader.data.CrashLog.clear()
-                    showLog = false
-                }) { Text("Effacer") }
+                Row {
+                    if (log.isNotEmpty()) {
+                        TextButton(onClick = {
+                            com.yomu.reader.data.CrashLog.clear()
+                            showLog = false
+                        }) { Text("Effacer") }
+                    }
+                    TextButton(onClick = { showLog = false }) { Text("Fermer") }
+                }
             },
         )
     }
@@ -309,20 +324,15 @@ fun MoreScreen(onStats: () -> Unit = {}, onTachi: () -> Unit = {}, onExtensions:
         )
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("Plus") }) }) { padding ->
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Plus") }) },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { padding ->
         Column(
             Modifier
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
         ) {
-            message?.let {
-                Text(
-                    it,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
-
             SectionTitle("Mon suivi")
             ListItem(
                 headlineContent = { Text("Statistiques") },

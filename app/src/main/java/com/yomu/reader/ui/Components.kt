@@ -22,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -140,6 +141,32 @@ fun CenterMessage(text: String, action: String? = null, onAction: () -> Unit = {
             Spacer(Modifier.height(12.dp))
             Button(onClick = onAction) { Text(action) }
         }
+    }
+}
+
+/** Adresse à ouvrir quand un site demande une vérification (message de CloudflareInterceptor), sinon null. */
+fun verificationUrl(error: String?): String? =
+    error?.takeIf { "vérification Cloudflare" in it }?.let { Regex("https?://\\S+").find(it)?.value }
+
+/** Erreur en plein écran. Si le site demande une vérification, propose de l'ouvrir directement. */
+@Composable
+fun ErrorMessage(text: String, onRetry: () -> Unit, onOpenWeb: (String) -> Unit) {
+    val url = verificationUrl(text)
+    if (url == null) {
+        CenterMessage(text, "Réessayer", onRetry)
+        return
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = { onOpenWeb(url) }) { Text("Ouvrir le navigateur intégré") }
+        TextButton(onClick = onRetry) { Text("Réessayer") }
     }
 }
 

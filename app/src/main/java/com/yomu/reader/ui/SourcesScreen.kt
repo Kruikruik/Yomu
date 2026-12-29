@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.collectAsState
 import com.yomu.reader.extension.Extensions
 import com.yomu.reader.tachi.TachiExtensions
@@ -166,10 +169,16 @@ private sealed interface SearchResult {
     data class Failed(val message: String) : SearchResult
 }
 
+/** Garde les résultats pendant qu'on regarde une série, pour ne pas relancer toutes les recherches au retour. */
+private class SearchState : ViewModel() {
+    val done = mutableStateMapOf<String, SearchResult.Done>()
+}
+
 /** Recherche dans toutes les sources à la fois (une ligne par source). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSearchScreen(query: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) {
+    val state = viewModel { SearchState() }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -184,20 +193,21 @@ fun GlobalSearchScreen(query: String, onBack: () -> Unit, onOpen: (Manga) -> Uni
     ) { padding ->
         LazyColumn(Modifier.padding(padding)) {
             items(SourceManager.all, key = { it.id }) { source ->
-                SourceResults(source, query, onOpen)
+                SourceResults(source, query, state, onOpen)
             }
         }
     }
 }
 
 @Composable
-private fun SourceResults(source: Source, query: String, onOpen: (Manga) -> Unit) {
-    var result by remember(source.id, query) { mutableStateOf<SearchResult>(SearchResult.Loading) }
+private fun SourceResults(source: Source, query: String, state: SearchState, onOpen: (Manga) -> Unit) {
+    var result by remember(source.id, query) { mutableStateOf<SearchResult>(state.done[source.id] ?: SearchResult.Loading) }
     LaunchedEffect(source.id, query) {
+        if (result is SearchResult.Done) return@LaunchedEffect
         result = try {
             val r = source.search(query, 1).mangas
             r.forEach { MangaCache.put(it) }
-            SearchResult.Done(r)
+            SearchResult.Done(r).also { state.done[source.id] = it }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
