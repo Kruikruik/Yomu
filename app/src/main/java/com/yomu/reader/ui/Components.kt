@@ -40,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Size
@@ -184,8 +183,8 @@ fun buildPageRequest(
     .apply {
         headers.forEach { (k, v) -> addHeader(k, v) }
         if (targetWidthPx > 0) {
-            val h = if (targetHeightPx > 0) Dimension(targetHeightPx) else Dimension.Undefined
-            size(Size(Dimension(targetWidthPx), h))
+            val h = if (targetHeightPx > 0) Dimension.Pixels(targetHeightPx) else Dimension.Undefined
+            size(Size(Dimension.Pixels(targetWidthPx), h))
         }
         if (attempt > 0) setParameter("attempt", attempt, memoryCacheKey = null)
     }
@@ -207,7 +206,8 @@ fun PageImage(
     targetHeightPx: Int = 0,
 ) {
     var attempt by remember(url) { mutableIntStateOf(0) }
-    var state by remember(url, attempt) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    // 0 = chargement, 1 = succès, 2 = erreur
+    var loadState by remember(url, attempt) { mutableIntStateOf(0) }
     val isFillWidth = scale == ContentScale.FillWidth
     var knownRatio by remember(url, isFillWidth) { mutableStateOf(if (isFillWidth) PageSizes.get(url) else null) }
     val context = LocalContext.current
@@ -218,7 +218,7 @@ fun PageImage(
     val sizeMod = when {
         !isFillWidth -> Modifier.fillMaxSize()
         knownRatio != null -> Modifier.fillMaxWidth().aspectRatio(knownRatio!!)
-        state is AsyncImagePainter.State.Success -> Modifier.fillMaxWidth()
+        loadState == 1 -> Modifier.fillMaxWidth()
         else -> Modifier.fillMaxWidth().height(placeholderHeight)
     }
 
@@ -228,10 +228,11 @@ fun PageImage(
             contentDescription = null,
             contentScale = scale,
             modifier = if (!isFillWidth || knownRatio != null) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-            onState = { newState ->
-                state = newState
-                if (isFillWidth && newState is AsyncImagePainter.State.Success) {
-                    val d = newState.result.drawable
+            onLoading = { loadState = 0 },
+            onSuccess = { state ->
+                loadState = 1
+                if (isFillWidth) {
+                    val d = state.result.drawable
                     if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
                         val r = (d.intrinsicWidth.toFloat() / d.intrinsicHeight).coerceIn(0.02f, 50f)
                         PageSizes.put(url, r)
@@ -239,24 +240,22 @@ fun PageImage(
                     }
                 }
             },
+            onError = { loadState = 2 },
         )
-        when (state) {
-            is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Empty ->
-                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-            is AsyncImagePainter.State.Error ->
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clickable { attempt++ },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "Image non chargée\nToucher pour réessayer",
-                        textAlign = TextAlign.Center,
-                        color = Color.White,
-                    )
-                }
-            else -> Unit
+        when (loadState) {
+            0 -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+            2 -> Box(
+                Modifier
+                    .matchParentSize()
+                    .clickable { attempt++ },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Image non chargée\nToucher pour réessayer",
+                    textAlign = TextAlign.Center,
+                    color = Color.White,
+                )
+            }
         }
     }
 }
