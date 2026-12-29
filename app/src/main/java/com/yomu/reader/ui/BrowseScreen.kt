@@ -163,7 +163,7 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("${source.name} (${source.lang.uppercase()})") },
+                title = { Text(source.name) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")

@@ -1,6 +1,7 @@
 package com.yomu.reader.data
 
 import com.yomu.reader.source.SourceManager
+import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +37,8 @@ data class ImportState(
 
 /**
  * Import d'une sauvegarde Tachiyomi / Mihon (.tachibk ou .proto.gz).
- * Chaque série de la bibliothèque est retrouvée sur MangaDex (directement si elle venait
- * de MangaDex, sinon par son titre) et les chapitres lus sont recopiés d'après leur numéro.
+ * Chaque série de la bibliothèque est retrouvée dans les extensions installées (directement si la
+ * même source est installée, sinon par son titre) et les chapitres lus sont recopiés d'après leur numéro.
  */
 object TachiImport {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -56,14 +57,7 @@ object TachiImport {
         val altTitles: List<String> = emptyList(),
         val status: ReadingStatus? = null,
         val rating: Int = 0,
-    ) {
-        val mangaDexId: String?
-            get() = if (sourceName.contains("mangadex", ignoreCase = true)) {
-                TachiImport.UUID.find(url)?.value
-            } else {
-                null
-            }
-    }
+    )
 
     private val UUID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
     private val CHAPTER_NUM = Regex("(?i)(?:chapter|chapitre|ch\\.?|episode|ep\\.?)\\s*(\\d+(?:\\.\\d+)?)")
@@ -310,9 +304,11 @@ object TachiImport {
     }
 
     private suspend fun process(favorites: List<BackupEntry>) {
-        val source = SourceManager.get("mangadex-en")
-        if (source == null) {
-            _state.value = ImportState(finished = true, error = "Aucune source MangaDex disponible.")
+        if (SourceManager.online.isEmpty()) {
+            _state.value = ImportState(
+                finished = true,
+                error = "Installe d'abord au moins une extension (Plus → Dépôts & Extensions) : c'est là que Yomu cherche tes séries.",
+            )
             return
         }
         if (favorites.isEmpty()) {
@@ -331,7 +327,7 @@ object TachiImport {
             favorites.map { entry ->
                 async {
                     gate.withPermit {
-                        importOne(entry, source, notFound, imported)
+                        importOne(entry, notFound, imported)
                         delay(250)
                     }
                     val n = done.incrementAndGet()
@@ -350,20 +346,11 @@ object TachiImport {
 
     private suspend fun importOne(
         entry: BackupEntry,
-        source: com.yomu.reader.source.Source,
         notFound: MutableList<String>,
         imported: AtomicInteger,
     ) {
         try {
-            val manga = entry.mangaDexId?.let { id ->
-                try {
-                    source.details(id)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Exception) {
-                    null
-                }
-            } ?: findAnywhere(listOf(entry.title) + entry.altTitles)
+            val manga = findOnSameSource(entry) ?: findAnywhere(listOf(entry.title) + entry.altTitles)
             val mangaSource = manga?.let { SourceManager.get(it.sourceId) }
             if (manga == null || mangaSource == null) {
                 notFound += entry.title
@@ -392,7 +379,22 @@ object TachiImport {
         }
     }
 
-    /** Cherche la série sur toutes les sources en ligne, dans l'ordre (MangaDex d'abord). */
+    /** La sauvegarde vient de la même extension que l'une de celles installées : son lien marche tel quel. */
+    private suspend fun findOnSameSource(entry: BackupEntry): com.yomu.reader.model.Manga? {
+        if (entry.url.isBlank() || entry.sourceName.isBlank()) return null
+        val source = TachiExtensions.sources().firstOrNull { it.name.equals(entry.sourceName, ignoreCase = true) } ?: return null
+        return try {
+            val manga = source.details(entry.url)
+                .completedWith(com.yomu.reader.model.Manga(sourceId = source.id, id = entry.url, title = entry.title))
+            // Fiche sans couverture : elle est dans les résultats de recherche.
+            if (manga.cover != null) manga else manga.completedWith(source.findByTitle(entry.title)?.takeIf { it.id == manga.id })
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun keepPending(entry: BackupEntry) {
         Library.addPending(PendingEntry(entry.title, entry.maxRead, entry.status, entry.rating))
     }
@@ -420,9 +422,9 @@ object TachiImport {
         return found
     }
 
+    /** Cherche la série par son titre dans toutes les extensions installées. */
     private suspend fun findAnywhere(titles: List<String>): com.yomu.reader.model.Manga? {
-        for (src in SourceManager.all) {
-            if (src.id == "local") continue
+        for (src in SourceManager.online) {
             for (title in titles.take(4)) {
                 try {
                     src.findByTitle(title)?.let { return it }

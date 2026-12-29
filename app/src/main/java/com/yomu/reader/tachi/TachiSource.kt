@@ -4,6 +4,7 @@ import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
 import com.yomu.reader.model.MangasPage
 import com.yomu.reader.source.Source
+import com.yomu.reader.source.normalizeTitle
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
@@ -60,8 +61,10 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
     override suspend fun search(query: String, page: Int): MangasPage =
         io { tachi.getSearchManga(page, query, tachi.getFilterList()).toYomu() }
 
-    override suspend fun findByTitle(title: String): Manga? =
-        search(title, 1).mangas.firstOrNull { it.title.equals(title, ignoreCase = true) }
+    override suspend fun findByTitle(title: String): Manga? {
+        val target = normalizeTitle(title).ifEmpty { return null }
+        return search(title, 1).mangas.firstOrNull { normalizeTitle(it.title) == target }
+    }
 
     // ------------------------------------------------------------------ fiche et chapitres
 

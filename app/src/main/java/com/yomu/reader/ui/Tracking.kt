@@ -163,7 +163,7 @@ fun MigrateDialog(manga: Manga, onDismiss: () -> Unit, onMigrated: (String) -> U
 
     LaunchedEffect(manga.key) {
         val found = mutableListOf<Manga>()
-        SourceManager.all.filter { it.id != manga.sourceId && it.id != "local" }.forEach { src ->
+        SourceManager.online.filter { it.id != manga.sourceId }.forEach { src ->
             try {
                 found += src.search(manga.title, 1).mangas.take(5)
             } catch (ce: CancellationException) {
@@ -204,7 +204,7 @@ fun MigrateDialog(manga: Manga, onDismiss: () -> Unit, onMigrated: (String) -> U
                                         error = null
                                         try {
                                             val src = SourceManager.get(m.sourceId) ?: error("source introuvable")
-                                            val full = src.details(m.id)
+                                            val full = src.details(m.id).completedWith(m)
                                             val chapters = src.chapters(m.id)
                                             Library.migrate(manga.key, full, chapters)
                                             onMigrated(full.key)

@@ -26,14 +26,14 @@ Ensuite, **Plus → Mettre à jour l'appli** installe la dernière version publi
 - Touches de volume, défilement automatique, luminosité, marges sur les côtés et recadrage des bords blancs.
 
 ### Sources
-- Intégrées : MangaDex et Webtoon (en anglais), et les fichiers du téléphone
+- **Fichiers du téléphone** : à choisir dans **Plus → Sources → Fichiers locaux**
   (`Dossier / Série / Chapitre`, en dossier d'images ou `.cbz`).
 - **Dépôts et extensions Tachiyomi/Mihon** : dans **Plus → Dépôts & Extensions**, ajoute l'adresse
-  d'un dépôt (`…/index.pb` ou `…/index.min.json`), puis installe ses extensions. Certains dépôts réservent l'accès à Mihon.
+  d'un dépôt (`…/index.pb` ou `…/index.min.json`), puis installe ses extensions (seules celles en anglais sont proposées). Certains dépôts réservent l'accès à Mihon.
 - **Extensions JSON** : à écrire ou importer soi-même, voir [docs/extensions.md](docs/extensions.md).
 - Navigateur intégré, avec favoris et cookies conservés.
 
-Aucune extension ni aucun dépôt d'extensions n'est préinstallé.
+Yomu ne propose que des sources en anglais, et seulement celles que tu installes : rien n'est préinstallé.
 
 ### Téléchargements
 - Lecture hors-ligne, file d'attente en arrière-plan.
@@ -68,7 +68,7 @@ L'APK sort dans `app/build/outputs/apk/release/`.
 
 1. Crée une classe dans `app/src/main/java/com/yomu/reader/source/` qui implémente l'interface `Source`
    (`MangaDexSource.kt` sert d'exemple).
-2. Ajoute-la à la liste `builtin` de `SourceManager`, dans `Source.kt`.
+2. Ajoute-la à `online` dans `SourceManager` (`Source.kt`).
 
 Pour un site simple, une extension JSON suffit souvent, sans toucher au code.
 

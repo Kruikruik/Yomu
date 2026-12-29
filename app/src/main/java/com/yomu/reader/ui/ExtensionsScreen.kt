@@ -98,7 +98,7 @@ fun ExtensionsScreen(onBack: () -> Unit, onOpenWebsite: (String) -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Extensions") },
+                title = { Text("Extensions JSON") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour") }
                 },

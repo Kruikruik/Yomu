@@ -13,10 +13,10 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Dis clairement ce qui a été vérifié et ce qui ne l'a pas été. Il n'y a aucun test automatique : une compilation réussie ne prouve pas que ça marche sur le téléphone.
 
 ## Choix de l'utilisateur
-- Scans en anglais uniquement.
+- Scans en anglais uniquement : `READING_LANG` dans `Source.kt`. Les sources d'autres langues sont masquées, mais restent lisibles si une série de la bibliothèque les utilise.
 - Lecture de haut en bas (mode Webtoon) par défaut.
 - Appli rapide et légère, avec mise à jour depuis GitHub dans l'appli.
-- Aucune extension ni aucun dépôt d'extensions préinstallé.
+- Aucune extension ni aucun dépôt d'extensions préinstallé, et aucune source intégrée proposée : seulement ce que l'utilisateur installe. MangaDex et Webtoon intégrés ne servent plus qu'aux séries déjà en bibliothèque (`SourceManager.retired`) : ne pas les supprimer.
 
 ## Technique
 - compileSdk/targetSdk 35, minSdk 26, JDK 17, Kotlin 2.4.21, AGP 8.7.3, OkHttp 5.3.2 (la 5.4 exige compileSdk 36), Coil 2.7.0, jsoup, WorkManager.
@@ -27,21 +27,21 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 
 ## Où trouver quoi (`app/src/main/java/`)
 - `com/yomu/reader/YomuApplication.kt` : démarrage. L'ordre compte, les extensions sont chargées avant `Library`.
-- `com/yomu/reader/source/` : interface `Source`, `SourceManager`, sources intégrées (MangaDex, Webtoon, fichiers locaux).
+- `com/yomu/reader/source/` : interface `Source`, `SourceManager`, fichiers locaux, anciennes sources intégrées (MangaDex, Webtoon).
 - `com/yomu/reader/extension/` : extensions JSON importées par l'utilisateur. Format dans `docs/extensions.md`.
 - `com/yomu/reader/tachi/` : dépôts et extensions APK Tachiyomi/Mihon, adaptés à l'interface `Source`.
 - `eu/kanade/tachiyomi/`, `mihon/`, `tachiyomi/` : API reprise de Mihon (Apache 2.0). Les extensions en dépendent : ne pas renommer ni « nettoyer ».
 - `com/yomu/reader/data/` : bibliothèque, téléchargements, imports, sauvegardes, mises à jour, journal des erreurs.
 - `com/yomu/reader/ui/` : écrans. Navigation dans `Root.kt`, lecteur dans `ReaderScreen.kt`, réglages dans `MoreScreen.kt`.
 
-## État (dernier commit : 14/11/2026)
+## État (décembre 2026)
 Fait :
 - bibliothèque avec catégories, statuts, notes et statistiques ; historique et nouveautés ;
 - lecteur en 3 modes, webtoon en continu, touches de volume, recadrage des bords ;
 - téléchargements en arrière-plan, notifications de nouveaux chapitres ;
 - imports Tachiyomi/Mihon, MyAnimeList, AniList et listes de titres ; liste « À retrouver » ;
 - sauvegarde automatique ; navigateur intégré avec favoris et cookies ;
-- extensions JSON, puis dépôts et extensions Tachiyomi/Mihon.
+- extensions JSON, puis dépôts et extensions Tachiyomi/Mihon (`index.pb` et `index.min.json`).
 
 Connu :
 - MANGA Plus a été retiré : le site refusait l'accès (403).
