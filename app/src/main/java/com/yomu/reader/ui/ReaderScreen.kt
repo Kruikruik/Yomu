@@ -1,6 +1,7 @@
 package com.yomu.reader.ui
 
 import android.app.Activity
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -86,16 +88,20 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.imageLoader
 import coil.request.CachePolicy
+import coil.request.Disposable
 import coil.request.ImageRequest
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
+import com.yomu.reader.data.PageSizes
 import com.yomu.reader.data.Prefs
 import com.yomu.reader.data.ReaderMode
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.keyOf
+import com.yomu.reader.net.SkipDecoding
 import com.yomu.reader.source.SourceManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -140,9 +146,17 @@ fun ReaderScreen(
     val targetW = if (mode == ReaderMode.WEBTOON) screenWidthPx else screenWidthPx * 2
     val targetH = if (mode == ReaderMode.WEBTOON) 0 else screenHeightPx * 2
 
+    // Préchargements en cours, arrêtés en quittant le lecteur.
+    val preloads = remember { ArrayList<Disposable>() }
+    val touches = remember { mutableIntStateOf(0) }
+
     ImmersiveMode()
+    KeepScreenOnWhileReading(touches)
     DisposableEffect(Unit) {
-        onDispose { Library.flushSave() }
+        onDispose {
+            preloads.forEach { it.dispose() }
+            Library.flushSave()
+        }
     }
 
     // Liste des chapitres (si l'appli a été relancée directement sur le lecteur).
@@ -204,37 +218,32 @@ fun ReaderScreen(
     val onEndReached = remember(nextChapter, goTo) { { nextChapter?.let(goTo); Unit } }
 
     // Préchargement à deux niveaux :
-    // - pages +1..+3 : décodées en RAM à la taille d'affichage (affichage instantané sans flash)
-    // - pages +4..+6 : téléchargées sur disque seulement (déjà prêtes pour la suite)
+    // - page +1 : décodée en RAM à la taille d'affichage (affichage instantané sans flash)
+    // - pages +2..+4 : téléchargées sur disque sans être décodées (déjà prêtes pour la suite)
+    // Plus de pages en RAM se chasseraient l'une l'autre du cache et seraient décodées pour rien.
     LaunchedEffect(pages, currentPage, targetW, targetH) {
         val list = pages ?: return@LaunchedEffect
         val loader = context.imageLoader
-        val memEnd = minOf(currentPage + 3, list.lastIndex)
+        preloads.removeAll { it.isDisposed }
+        val memEnd = minOf(currentPage + 1, list.lastIndex)
         for (i in (currentPage + 1)..memEnd) {
             val url = list[i]
             if (prefetchedMemory.add(url)) {
-                loader.enqueue(buildPageRequest(context, url, headers, targetW, targetH))
+                preloads += loader.enqueue(buildPageRequest(context, url, headers, targetW, targetH))
             }
         }
-        val diskEnd = minOf(currentPage + 6, list.lastIndex)
+        val diskEnd = minOf(currentPage + 4, list.lastIndex)
         for (i in (memEnd + 1)..diskEnd) {
             val url = list[i]
             if (url !in prefetchedMemory && prefetchedDisk.add(url)) {
-                loader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(url)
-                        .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                        .size(64)
-                        .memoryCachePolicy(CachePolicy.DISABLED)
-                        .build()
-                )
+                preloads += loader.enqueue(buildDiskPreload(context, url, headers))
             }
         }
     }
 
-    // Près de la fin : prépare le chapitre suivant (liste des pages + 2 premières images en RAM).
+    // Près de la fin : prépare le chapitre suivant (liste des pages + 2 premières images sur disque).
     val nearChapterEnd = pages != null && currentPage >= pages.size - 4
-    LaunchedEffect(nearChapterEnd, nextChapter?.id, targetW, targetH) {
+    LaunchedEffect(nearChapterEnd, nextChapter?.id) {
         if (!nearChapterEnd) return@LaunchedEffect
         val next = nextChapter ?: return@LaunchedEffect
         if (source == null || next.id in prefetched) return@LaunchedEffect
@@ -246,7 +255,7 @@ fun ReaderScreen(
             prefetched[next.id] = nextPages
             val loader = context.imageLoader
             nextPages.take(2).forEach { url ->
-                loader.enqueue(buildPageRequest(context, url, headers, targetW, targetH))
+                preloads += loader.enqueue(buildDiskPreload(context, url, headers))
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -255,7 +264,17 @@ fun ReaderScreen(
     }
 
     Surface(color = Color.Black, contentColor = Color.White, modifier = Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                // Observe seulement les touchers, sans rien bloquer.
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        touches.intValue++
+                    }
+                }
+        ) {
             when {
                 error != null -> ErrorMessage(
                     "Impossible de charger le chapitre\n$error",
@@ -349,13 +368,39 @@ private fun ImmersiveMode() {
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
-        view.keepScreenOn = true
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
-            view.keepScreenOn = false
         }
     }
 }
+
+/** Après ce délai sans toucher l'écran, Android peut de nouveau l'éteindre. */
+private const val SCREEN_ON_MS = 5 * 60_000L
+
+/** Garde l'écran allumé pendant la lecture, mais pas toute la nuit si le téléphone est posé. */
+@Composable
+private fun KeepScreenOnWhileReading(touches: IntState) {
+    val view = LocalView.current
+    LaunchedEffect(view, touches) {
+        snapshotFlow { touches.intValue }.collectLatest {
+            view.keepScreenOn = true
+            delay(SCREEN_ON_MS)
+            view.keepScreenOn = false
+        }
+    }
+    DisposableEffect(view) {
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
+/** Télécharge une page dans le cache disque, sans la décoder. */
+private fun buildDiskPreload(context: Context, url: String, headers: Map<String, String>): ImageRequest =
+    ImageRequest.Builder(context)
+        .data(url)
+        .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+        .memoryCachePolicy(CachePolicy.DISABLED)
+        .decoderFactory(SkipDecoding)
+        .build()
 
 @Composable
 private fun TopOverlay(
@@ -484,8 +529,11 @@ private fun WebtoonReader(
         snapshotFlow {
             val info = state.layoutInfo
             val end = info.visibleItemsInfo.lastOrNull { it.index == pages.size }
-            end != null && end.offset + end.size / 2 <= info.viewportEndOffset && !state.canScrollForward
-        }.distinctUntilChanged().collect { atEnd ->
+            // Dernière page vraiment chargée : sinon un chapitre très court (ou en erreur) défilerait
+            // aussitôt vers le suivant, puis le suivant…
+            end != null && end.offset + end.size / 2 <= info.viewportEndOffset && !state.canScrollForward &&
+                PageSizes.get(pages.last()) != null
+        }.distinctUntilChanged().collectLatest { atEnd ->
             if (atEnd) {
                 delay(700)
                 nextCallback(next)
@@ -587,11 +635,11 @@ private fun ChapterEnd(next: Chapter?, onNext: (Chapter) -> Unit, continuous: Bo
     ) {
         Text("Fin du chapitre", style = MaterialTheme.typography.titleMedium, color = Color.White)
         Spacer(Modifier.height(12.dp))
-        if (next != null && continuous) {
-            Text("Chapitre suivant…", color = Color.White.copy(alpha = 0.7f))
-            Spacer(Modifier.height(8.dp))
-            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-        } else if (next != null) {
+        if (next != null) {
+            if (continuous) {
+                Text("Chapitre suivant…", color = Color.White.copy(alpha = 0.7f))
+                Spacer(Modifier.height(8.dp))
+            }
             Button(onClick = { onNext(next) }) {
                 Text("Suivant : ${next.title}", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }

@@ -27,7 +27,10 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - `library.json` est lu tout de suite au démarrage, exprès : en arrière-plan, une sauvegarde ou un ajout précoce écraserait la bibliothèque. Les écritures pendant le défilement sont regroupées (2,5 s) puis forcées dans `MainActivity.onStop()` et à la sortie du lecteur (`Library.flushSave()`).
 - `Library.storedChapters` ne doit pas être limité : la détection des nouveaux chapitres compare avec ces listes. En revanche, `MangaCache` et `ChapterCache` sont des LRU bornés.
 - Vérification lancée depuis un écran : `Library.refreshFromScreen()`, sinon elle s'arrête quand on change d'écran.
-- Lecteur : `PageImage` utilise `AsyncImage` (sans sous-composition) avec `buildPageRequest()` partagé avec le préchargement mémoire (+1..+3 en RAM à la largeur d'écran, +4..+6 sur disque) ; ne pas passer `currentPage` en `initialPage` au lecteur (provoquerait une recomposition à chaque page).
+- Lecteur : `PageImage` utilise `AsyncImage` (sans sous-composition) avec `buildPageRequest()` partagé avec le préchargement mémoire (+1 en RAM à la largeur d'écran, +2..+4 sur disque sans décodage) ; ne pas passer `currentPage` en `initialPage` au lecteur (provoquerait une recomposition à chaque page).
+- Images : `SingleFlightInterceptor` évite de télécharger deux fois la même page (préchargement + affichage) ; `precision(INEXACT)` empêche d'agrandir les petites images. Ne pas les retirer : batterie et données.
+- `LaunchedEffect` : ne jamais mettre dans ses clés un état que l'effet modifie lui-même (boucle de requêtes déjà vue dans `BrowseScreen`).
+- Lecteur : l'écran reste allumé 5 min après le dernier toucher, puis Android reprend la main.
 - Compiler sur le PC (facultatif, demande JDK 17 + SDK Android) : `.\gradlew.bat assembleRelease`.
 
 ## Où trouver quoi (`app/src/main/java/`)

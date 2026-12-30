@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.core.content.pm.PackageInfoCompat
 import com.yomu.reader.data.CrashLog
@@ -105,6 +106,8 @@ object TachiExtensions {
     private const val METADATA_NAME = "tachiyomix.name"
     private const val METADATA_EXTENSION_LIB = "tachiyomix.extensionLib"
     private const val METADATA_CONTENT_WARNING = "tachiyomix.contentWarning"
+
+    private const val AVAILABLE_TTL_MS = 60 * 60_000L
 
     /** Versions de la bibliothèque d'extensions gérées (les mêmes que Mihon 0.21). */
     val SUPPORTED_LIB_VERSIONS = listOf(1.4, 1.6)
@@ -241,10 +244,25 @@ object TachiExtensions {
         writeState()
     }
 
-    /** Liste les extensions de tous les dépôts. Les dépôts en erreur sont renvoyés à part. */
-    suspend fun fetchAvailable(): Pair<List<AvailableExtension>, List<String>> = withContext(Dispatchers.IO) {
+    /** Dernière liste téléchargée : les index sont gros, inutile de les reprendre à chaque ouverture de l'onglet. */
+    private class AvailableCache(val repos: List<TachiRepo>, val at: Long, val extensions: List<AvailableExtension>)
+
+    @Volatile
+    private var availableCache: AvailableCache? = null
+
+    /**
+     * Liste les extensions de tous les dépôts. Les dépôts en erreur sont renvoyés à part.
+     * La liste est gardée une heure, sauf si [force] est vrai (bouton « Actualiser »).
+     */
+    suspend fun fetchAvailable(force: Boolean = false): Pair<List<AvailableExtension>, List<String>> = withContext(Dispatchers.IO) {
+        val repos = _repos.value
+        availableCache?.let {
+            if (!force && it.repos == repos && SystemClock.elapsedRealtime() - it.at < AVAILABLE_TTL_MS) {
+                return@withContext it.extensions to emptyList<String>()
+            }
+        }
         val errors = ArrayList<String>()
-        val all = _repos.value.flatMap { repo ->
+        val all = repos.flatMap { repo ->
             try {
                 fetchExtensions(repo)
             } catch (e: Exception) {
@@ -252,7 +270,9 @@ object TachiExtensions {
                 emptyList()
             }
         }
-        all.sortedWith(compareBy({ it.lang }, { it.name.lowercase() })) to errors
+        val sorted = all.sortedWith(compareBy({ it.lang }, { it.name.lowercase() }))
+        if (errors.isEmpty()) availableCache = AvailableCache(repos, SystemClock.elapsedRealtime(), sorted)
+        sorted to errors
     }
 
     private fun fetchExtensions(repo: TachiRepo): List<AvailableExtension> {

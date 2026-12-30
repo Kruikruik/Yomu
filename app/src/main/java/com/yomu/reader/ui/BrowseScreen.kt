@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -52,6 +53,9 @@ import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
 import com.yomu.reader.source.SourceManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.isActive
 
 private const val POPULAR = 0
 private const val LATEST = 1
@@ -100,15 +104,18 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
             }
             res.mangas.forEach { MangaCache.put(it) }
             val known = results.mapTo(HashSet(results.size * 2)) { it.id }
-            results.addAll(res.mangas.filter { it.id !in known })
-            state.hasNext = res.hasNextPage && res.mangas.isNotEmpty()
+            val fresh = res.mangas.filter { it.id !in known }
+            results.addAll(fresh)
+            // Une source qui renvoie toujours les mêmes séries ferait tourner les pages sans fin.
+            state.hasNext = res.hasNextPage && fresh.isNotEmpty()
             state.page = p
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             error = e.message ?: e.toString()
         } finally {
-            loading = false
+            // Annulé par un changement d'onglet : c'est le nouveau chargement qui gère l'indicateur.
+            if (currentCoroutineContext().isActive) loading = false
         }
     }
 
@@ -128,8 +135,12 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
             results.isNotEmpty() && last >= results.size - 6
         }
     }
-    LaunchedEffect(nearEnd, loading, state.hasNext, error, listing, submitted) {
-        if (nearEnd && !loading && state.hasNext && error == null && state.page > 0) fetch(state.page + 1)
+    // Ne jamais mettre « loading » dans les clés de cet effet : fetch() le modifie, l'effet se relancerait
+    // en annulant sa propre requête, en boucle tant que l'écran est ouvert (batterie et données).
+    LaunchedEffect(wanted) {
+        snapshotFlow { state.page.takeIf { it > 0 && nearEnd && state.hasNext && error == null } }
+            .filterNotNull()
+            .collect { fetch(it + 1) }
     }
 
     Scaffold(

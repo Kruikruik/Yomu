@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Dimension
+import coil.size.Precision
+import coil.size.Scale
 import coil.size.Size
 import com.yomu.reader.data.PageSizes
 import com.yomu.reader.model.Manga
@@ -188,6 +190,10 @@ fun buildPageRequest(
         }
         if (attempt > 0) setParameter("attempt", attempt, memoryCacheKey = null)
     }
+    // Réduit les grandes images à la taille demandée, mais n'agrandit jamais les petites : sans ça, le
+    // préchargement fabriquait des images géantes en mode Pages.
+    .scale(Scale.FIT)
+    .precision(Precision.INEXACT)
     .crossfade(false)
     .build()
 

@@ -86,7 +86,7 @@ fun TachiScreen() {
     var trustRequest by remember { mutableStateOf<Pair<AvailableExtension, InstallResult.NeedsTrust>?>(null) }
     var toUninstall by remember { mutableStateOf<InstalledTachiExtension?>(null) }
 
-    fun refresh() {
+    fun refresh(force: Boolean = false) {
         if (repos.isEmpty()) {
             available = emptyList()
             return
@@ -94,7 +94,7 @@ fun TachiScreen() {
         loading = true
         scope.launch {
             try {
-                val (list, errors) = TachiExtensions.fetchAvailable()
+                val (list, errors) = TachiExtensions.fetchAvailable(force)
                 available = list
                 repoErrors = errors
             } catch (ce: CancellationException) {
@@ -131,7 +131,7 @@ fun TachiScreen() {
                 TopAppBar(
                     title = { Text("Extensions") },
                     actions = {
-                        IconButton(onClick = { refresh() }, enabled = !loading) {
+                        IconButton(onClick = { refresh(force = true) }, enabled = !loading) {
                             Icon(Icons.Default.Refresh, contentDescription = "Actualiser")
                         }
                     },

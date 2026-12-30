@@ -61,6 +61,10 @@ object Library {
     private val writeLock = Any()
     private val saveLock = Any()
     private val refreshMutex = Mutex()
+
+    /** Chapitres modifiés pendant une vérification : écrits en une fois à la fin. */
+    @Volatile
+    private var chaptersPending = false
     @Volatile
     private var dirty = false
 
@@ -182,7 +186,10 @@ object Library {
             fresh = chapters.count { it.id !in old }
         }
         val unreadChanged = recomputeUnread(key)
-        saveChapters()
+        if (previous != chapters) {
+            // chapters.json contient toutes les séries : le réécrire après chacune coûte cher.
+            if (_refreshing.value) chaptersPending = true else saveChapters()
+        }
         if (fresh > 0 || unreadChanged) save()
         return fresh
     }
@@ -224,6 +231,10 @@ object Library {
             }
         } finally {
             _refreshing.value = false
+            if (chaptersPending) {
+                chaptersPending = false
+                saveChapters()
+            }
         }
         total.get()
     }
