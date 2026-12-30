@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
@@ -58,6 +59,7 @@ import com.yomu.reader.source.SourceManager
 import com.yomu.reader.source.langName
 import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -151,9 +153,29 @@ private sealed interface SearchResult {
     data class Failed(val message: String) : SearchResult
 }
 
-/** Garde les résultats pendant qu'on regarde une série, pour ne pas relancer toutes les recherches au retour. */
+/**
+ * Garde les résultats, et les recherches en cours, quand une ligne sort de l'écran ou qu'on regarde une série :
+ * chaque source n'est interrogée qu'une fois.
+ */
 private class SearchState : ViewModel() {
-    val done = mutableStateMapOf<String, SearchResult.Done>()
+    val results = mutableStateMapOf<String, SearchResult>()
+
+    fun search(source: Source, query: String, retry: Boolean = false) {
+        val current = results[source.id]
+        if (current != null && !(retry && current is SearchResult.Failed)) return
+        results[source.id] = SearchResult.Loading
+        viewModelScope.launch {
+            results[source.id] = try {
+                val r = source.search(query, 1).mangas
+                r.forEach { MangaCache.put(it) }
+                SearchResult.Done(r)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                SearchResult.Failed(e.message ?: e.toString())
+            }
+        }
+    }
 }
 
 /** Recherche dans toutes les sources à la fois (une ligne par source). */
@@ -184,19 +206,8 @@ fun GlobalSearchScreen(query: String, onBack: () -> Unit, onOpen: (Manga) -> Uni
 
 @Composable
 private fun SourceResults(source: Source, query: String, state: SearchState, onOpen: (Manga) -> Unit) {
-    var result by remember(source.id, query) { mutableStateOf<SearchResult>(state.done[source.id] ?: SearchResult.Loading) }
-    LaunchedEffect(source.id, query) {
-        if (result is SearchResult.Done) return@LaunchedEffect
-        result = try {
-            val r = source.search(query, 1).mangas
-            r.forEach { MangaCache.put(it) }
-            SearchResult.Done(r).also { state.done[source.id] = it }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            SearchResult.Failed(e.message ?: e.toString())
-        }
-    }
+    val result = state.results[source.id] ?: SearchResult.Loading
+    LaunchedEffect(source.id, query) { state.search(source, query) }
     Column(Modifier.padding(vertical = 8.dp)) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -210,9 +221,12 @@ private fun SourceResults(source: Source, query: String, state: SearchState, onO
         when (val r = result) {
             is SearchResult.Loading -> Box(Modifier.height(8.dp))
             is SearchResult.Failed -> Text(
-                "Erreur : ${r.message}",
+                "Erreur : ${r.message}\nToucher pour réessayer",
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { state.search(source, query, retry = true) }
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
             )
             is SearchResult.Done -> if (r.mangas.isEmpty()) {
                 Text(

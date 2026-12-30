@@ -328,7 +328,7 @@ object TachiExtensions {
                     sources.optJSONObject(it)?.optString("name")
                 }.distinct(),
             )
-        }
+        }.distinctBy { it.pkgName }
     }
 
     private fun normalizeUrl(input: String): String? {

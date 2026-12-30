@@ -9,6 +9,11 @@ object MangaCache {
     private val cache = LruCache<String, Manga>(400)
     fun put(manga: Manga) { cache.put(manga.key, manga) }
     fun get(key: String): Manga? = cache.get(key)
+
+    /** Fiches complètes déjà téléchargées pendant la session, même si la source n'a pas de description. */
+    private val detailed = LruCache<String, Boolean>(400)
+    fun markDetailed(key: String) { detailed.put(key, true) }
+    fun isDetailed(key: String): Boolean = detailed.get(key) == true
 }
 
 /** Cache mémoire borné des listes de chapitres consultées hors bibliothèque. */

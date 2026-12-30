@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.Response
 import java.io.File
@@ -71,7 +72,8 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
 
     override suspend fun chapters(mangaId: String): List<Chapter> = io {
         val manga = sManga(mangaId)
-        update(manga, fetchDetails = false).chapters.map { ch ->
+        // Deux chapitres avec la même adresse feraient planter les listes, qui s'en servent de clé.
+        update(manga, fetchDetails = false).chapters.distinctBy { it.url }.map { ch ->
             http?.prepareNewChapter(ch, manga)
             Chapter(
                 id = ch.url,
@@ -104,22 +106,34 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
         if (pages.isEmpty()) throw IOException("Aucune page renvoyée par l'extension")
         pages.mapNotNull { p ->
             // Sans imageUrl, on renvoie l'URL de la page : l'image sera résolue au moment de l'afficher.
-            val key = p.imageUrl?.takeIf { it.isNotBlank() } ?: p.url.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val raw = p.imageUrl?.takeIf { it.isNotBlank() } ?: p.url.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            // Même écriture que dans la requête OkHttp (espaces, accents…), sinon fetchImage() ne retrouve pas la page.
+            val key = raw.toHttpUrlOrNull()?.toString() ?: raw
             synchronized(pagesByUrl) { pagesByUrl[key] = p }
             key
         }
     }
 
-    /** Télécharge une image avec le client et les règles de l'extension. */
+    /**
+     * Télécharge une image avec le client et les règles de l'extension.
+     * Ne lève que des IOException : dans un intercepteur, OkHttp relance toute autre erreur (par exemple
+     * HttpException pour un 403 ou un 404) sur son propre thread, ce qui ferme l'appli.
+     */
     internal fun fetchImage(url: String): Response {
         val source = http ?: throw IOException("Cette extension ne fournit pas d'images HTTP")
         val known = synchronized(pagesByUrl) { pagesByUrl[url] }
         val page = known ?: Page(0, "", url)
-        return guard {
-            runBlocking {
-                if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
-                source.getImage(page)
+        return try {
+            guard {
+                runBlocking {
+                    if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
+                    source.getImage(page)
+                }
             }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Throwable) {
+            throw IOException(e.message ?: e.toString(), e)
         }
     }
 

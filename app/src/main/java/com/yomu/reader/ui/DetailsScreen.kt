@@ -156,13 +156,16 @@ fun DetailsScreen(
             error = "Source introuvable"
             return@LaunchedEffect
         }
-        if (reload == 0 && chapters != null && manga?.description != null) return@LaunchedEffect
+        // Sans isDetailed, une série sans description serait retéléchargée à chaque retour du lecteur.
+        val complete = manga?.description != null || MangaCache.isDetailed(key)
+        if (reload == 0 && chapters != null && complete) return@LaunchedEffect
         loading = true
         error = null
         try {
             val m = source.details(mangaId).completedWith(manga)
             manga = m
             Library.updateManga(m)
+            MangaCache.markDetailed(key)
             val ch = source.chapters(mangaId)
             chapters = ch
             Library.updateChapters(key, ch)
