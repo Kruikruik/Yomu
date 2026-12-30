@@ -10,6 +10,7 @@ import com.yomu.reader.data.CrashLog
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.Prefs
 import com.yomu.reader.net.Http
+import com.yomu.reader.net.SingleFlightInterceptor
 import com.yomu.reader.tachi.TachiExtensions
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -48,6 +49,7 @@ class YomuApplication : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             // Initialisation différée hors du thread principal.
             .okHttpClient { Http.client }
+            .components { add(SingleFlightInterceptor()) }
             .allowRgb565(true)
             .respectCacheHeaders(false)
             .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
