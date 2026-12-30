@@ -44,6 +44,14 @@ data class Progress(
     val lastReadAt: Long = 0L,
 )
 
+@Immutable
+data class UpdateItem(
+    val mangaKey: String,
+    val chapterId: String,
+    val chapterTitle: String,
+    val foundAt: Long,
+)
+
 data class RefreshResult(
     val added: Int,
     val failed: Int = 0,
@@ -58,6 +66,11 @@ fun splitKey(key: String): Pair<String, String> = key.substringBefore("::") to k
  * Sauvegardé dans library.json ; les listes de chapitres des séries suivies dans chapters.json.
  */
 object Library {
+    private const val MAX_UPDATES = 200
+    private val FINISHED_STATUSES = setOf("Terminé", "Publication terminée", "Annulé")
+
+    fun isFinishedStatus(status: String?): Boolean = status in FINISHED_STATUSES
+
     private lateinit var file: File
     private lateinit var chaptersFile: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -84,6 +97,10 @@ object Library {
 
     private val _progress = MutableStateFlow<Map<String, Progress>>(emptyMap())
     val progress: StateFlow<Map<String, Progress>> = _progress.asStateFlow()
+
+    /** Nouveaux chapitres détectés lors des vérifications (borné à [MAX_UPDATES]). */
+    private val _updates = MutableStateFlow<List<UpdateItem>>(emptyList())
+    val updates: StateFlow<List<UpdateItem>> = _updates.asStateFlow()
 
     /** Infos des séries lues hors bibliothèque, pour l'historique. */
     private val _mangas = MutableStateFlow<Map<String, Manga>>(emptyMap())
@@ -141,6 +158,10 @@ object Library {
 
     fun chaptersFor(key: String): List<Chapter>? = storedChapters[key] ?: ChapterCache.get(key)
 
+    /** Date (ms) du chapitre le plus récent connu pour cette série, ou 0. */
+    fun latestChapterDate(key: String): Long =
+        storedChapters[key]?.maxOfOrNull { it.date ?: 0L } ?: 0L
+
     /** Chapitre à ouvrir avec « Continuer ». La liste va du plus récent au plus ancien. */
     fun resumeChapter(key: String, list: List<Chapter>? = chaptersFor(key)): Chapter? {
         if (list.isNullOrEmpty()) return null
@@ -161,6 +182,7 @@ object Library {
             rememberManga(manga) // la série reste dans l'historique
             updateEntries { list -> list.filterNot { it.manga.key == manga.key } }
             storedChapters.remove(manga.key)?.let { ChapterCache.put(manga.key, it) } // pour « Continuer » dans l'historique
+            _updates.update { list -> list.filterNot { it.mangaKey == manga.key } }
         } else {
             updateEntries { list -> list + LibraryEntry(manga, System.currentTimeMillis()) }
             if (chapters != null) {
@@ -199,7 +221,15 @@ object Library {
         var fresh = 0
         if (previous != null) {
             val old = previous.mapTo(HashSet(previous.size * 2)) { it.id }
-            fresh = chapters.count { it.id !in old }
+            val freshChapters = chapters.filter { it.id !in old }
+            fresh = freshChapters.size
+            if (freshChapters.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val addedItems = freshChapters.map { UpdateItem(key, it.id, it.title, now) }
+                _updates.update { current ->
+                    (addedItems + current).distinctBy { it.mangaKey to it.chapterId }.take(MAX_UPDATES)
+                }
+            }
         }
         val unreadChanged = recomputeUnread(key)
         if (previous != chapters) {
@@ -231,8 +261,13 @@ object Library {
         try {
             chaptersLoadJob?.join() // sans les anciennes listes, les nouveaux chapitres passeraient inaperçus
             TachiExtensions.awaitLoaded()
+            val targets = if (Prefs.skipCompletedOnRefresh) {
+                _entries.value.filterNot { isFinishedStatus(it.manga.status) }
+            } else {
+                _entries.value
+            }
             coroutineScope {
-                _entries.value.groupBy { it.manga.sourceId }.map { (sourceId, list) ->
+                targets.groupBy { it.manga.sourceId }.map { (sourceId, list) ->
                     async {
                         val source = SourceManager.get(sourceId)
                         if (source == null) {
@@ -334,6 +369,7 @@ object Library {
         MangaCache.put(manga)
         storedChapters[manga.key] = chapters
         storedChapters.remove(oldKey)
+        _updates.update { list -> list.filterNot { it.mangaKey == oldKey } }
         updateEntries { list ->
             list.filterNot { it.manga.key == oldKey || it.manga.key == manga.key } + old.copy(manga = manga)
         }
@@ -370,6 +406,12 @@ object Library {
         save()
     }
 
+    /** Vide la liste des mises à jour détectées, sans toucher aux chapitres lus. */
+    fun clearUpdates() {
+        _updates.value = emptyList()
+        save()
+    }
+
     // ------------------------------------------------------- sauvegarde
 
     fun exportJson(): String = toJson().toString(2)
@@ -400,6 +442,15 @@ object Library {
             out
         }
         _mangas.update { parseMangas(json) + it }
+        val importedUpdates = parseUpdates(json)
+        if (importedUpdates.isNotEmpty()) {
+            _updates.update { cur ->
+                (cur + importedUpdates)
+                    .distinctBy { it.mangaKey to it.chapterId }
+                    .sortedByDescending { it.foundAt }
+                    .take(MAX_UPDATES)
+            }
+        }
         _entries.value.forEach { recomputeUnread(it.manga.key) }
         save()
         return addedCount
@@ -542,11 +593,21 @@ object Library {
         _mangas.value.forEach { (key, m) ->
             if (!contains(key) && (_progress.value[key]?.lastReadAt ?: 0L) > 0L) mangasObj.put(key, mangaToJson(m))
         }
+        val updatesArr = JSONArray()
+        _updates.value.forEach { u ->
+            updatesArr.put(JSONObject().apply {
+                put("mangaKey", u.mangaKey)
+                put("chapterId", u.chapterId)
+                put("chapterTitle", u.chapterTitle)
+                put("foundAt", u.foundAt)
+            })
+        }
         return JSONObject().apply {
             put("version", 2)
             put("entries", entriesArr)
             put("progress", progressObj)
             put("mangas", mangasObj)
+            put("updates", updatesArr)
         }
     }
 
@@ -558,6 +619,7 @@ object Library {
         }
         _progress.value = parseProgress(json)
         _mangas.value = parseMangas(json)
+        _updates.value = parseUpdates(json)
     }
 
     private fun parseEntries(json: JSONObject): List<LibraryEntry> {
@@ -600,6 +662,23 @@ object Library {
             mangaFromJson(obj.optJSONObject(key) ?: continue)?.let { out[key] = it }
         }
         return out
+    }
+
+    private fun parseUpdates(json: JSONObject): List<UpdateItem> {
+        val arr = json.optJSONArray("updates") ?: return emptyList()
+        val out = ArrayList<UpdateItem>(minOf(arr.length(), MAX_UPDATES))
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val mangaKey = o.str("mangaKey") ?: continue
+            val chapterId = o.str("chapterId") ?: continue
+            out += UpdateItem(
+                mangaKey = mangaKey,
+                chapterId = chapterId,
+                chapterTitle = o.str("chapterTitle") ?: "Chapitre",
+                foundAt = o.optLong("foundAt"),
+            )
+        }
+        return out.distinctBy { it.mangaKey to it.chapterId }.take(MAX_UPDATES)
     }
 
     private fun loadChapters(json: JSONObject) {

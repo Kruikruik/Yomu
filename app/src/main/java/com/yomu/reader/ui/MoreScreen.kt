@@ -60,6 +60,7 @@ fun MoreScreen() {
     var theme by remember { mutableStateOf(Prefs.theme.value) }
     var mode by remember { mutableStateOf(Prefs.defaultMode) }
     var continuous by remember { mutableStateOf(Prefs.continuousWebtoon) }
+    var skipCompleted by remember { mutableStateOf(Prefs.skipCompletedOnRefresh) }
     var message by remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     var checking by remember { mutableStateOf(false) }
@@ -187,6 +188,15 @@ fun MoreScreen() {
             }
 
             SectionTitle("Bibliothèque")
+            ListItem(
+                headlineContent = { Text("Ignorer les séries terminées") },
+                supportingContent = { Text("Ne vérifie pas les séries terminées ou annulées lors de l'actualisation") },
+                trailingContent = { Switch(checked = skipCompleted, onCheckedChange = null) },
+                modifier = Modifier.clickable {
+                    skipCompleted = !skipCompleted
+                    Prefs.skipCompletedOnRefresh = skipCompleted
+                },
+            )
             ListItem(
                 headlineContent = { Text("Exporter une sauvegarde") },
                 supportingContent = { Text("Bibliothèque, chapitres lus et historique (.json)") },

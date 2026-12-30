@@ -1,5 +1,6 @@
 package com.yomu.reader.source
 
+import eu.kanade.tachiyomi.source.model.FilterList
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
 import com.yomu.reader.model.MangasPage
@@ -15,9 +16,12 @@ interface Source {
     /** En-têtes HTTP à envoyer avec chaque image (routage vers le client de l'extension). */
     val imageHeaders: Map<String, String> get() = emptyMap()
 
+    /** Filtres propres à l'extension (vide si elle n'en propose pas). */
+    fun filters(): FilterList = FilterList()
+
     suspend fun popular(page: Int): MangasPage
     suspend fun latest(page: Int): MangasPage
-    suspend fun search(query: String, page: Int): MangasPage
+    suspend fun search(query: String, page: Int, filters: FilterList = filters()): MangasPage
     suspend fun details(mangaId: String): Manga
 
     /** Chapitres triés du plus récent au plus ancien. */

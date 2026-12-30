@@ -5,6 +5,7 @@ import com.yomu.reader.model.Manga
 import com.yomu.reader.model.MangasPage
 import com.yomu.reader.source.Source
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
@@ -60,14 +61,16 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
 
     // ------------------------------------------------------------------ catalogue
 
+    override fun filters(): FilterList = runCatching { tachi.getFilterList() }.getOrElse { FilterList() }
+
     override suspend fun popular(page: Int): MangasPage = io { tachi.getPopularManga(page).toYomu() }
 
     override suspend fun latest(page: Int): MangasPage = io {
         if (tachi.supportsLatest) tachi.getLatestUpdates(page).toYomu() else tachi.getPopularManga(page).toYomu()
     }
 
-    override suspend fun search(query: String, page: Int): MangasPage =
-        io { tachi.getSearchManga(page, query, tachi.getFilterList()).toYomu() }
+    override suspend fun search(query: String, page: Int, filters: FilterList): MangasPage =
+        io { tachi.getSearchManga(page, query, filters).toYomu() }
 
     // ------------------------------------------------------------------ fiche et chapitres
 
