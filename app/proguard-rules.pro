@@ -32,7 +32,4 @@
 -dontwarn sun.misc.**
 -dontwarn rx.internal.util.unsafe.**
 -dontwarn okhttp3.internal.**
--dontwarn org.conscrypt.**
--dontwarn org.bouncycastle.**
--dontwarn org.openjsse.**
 -dontwarn org.jspecify.annotations.**

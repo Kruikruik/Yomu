@@ -184,6 +184,7 @@ fun YomuRoot() {
                 LibraryScreen(
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
                     onRead = { key, chapterId -> nav.openReader(key, chapterId) },
+                    onOpenWeb = { url -> nav.navigate(webRoute(url)) },
                 )
             }
             composable("history") {
@@ -215,6 +216,7 @@ fun YomuRoot() {
                     query = entry.arguments?.getString("query").orEmpty(),
                     onBack = { nav.popBackStack() },
                     onOpen = { m -> nav.navigate(mangaRoute(m.sourceId, m.id)) },
+                    onOpenWeb = { url -> nav.navigate(webRoute(url)) },
                 )
             }
             composable("browse/{sourceId}") { entry ->

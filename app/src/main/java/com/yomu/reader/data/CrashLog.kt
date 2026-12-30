@@ -3,6 +3,10 @@ package com.yomu.reader.data
 import android.content.Context
 import android.os.Build
 import com.yomu.reader.BuildConfig
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -12,11 +16,12 @@ import java.util.Locale
 
 /**
  * Journal des plantages et erreurs : enregistré sur le téléphone, consultable et copiable
- * depuis Plus → Journal des erreurs (pour me l'envoyer).
+ * depuis Réglages → Journal des erreurs.
  */
 object CrashLog {
     private const val MAX_SIZE = 64 * 1024
     private lateinit var file: File
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val format = SimpleDateFormat("dd/MM HH:mm:ss", Locale.FRANCE)
 
     fun install(context: Context) {
@@ -28,9 +33,9 @@ object CrashLog {
         }
     }
 
-    /** Erreur non bloquante à garder pour le diagnostic. */
+    /** Erreur non bloquante à garder pour le diagnostic (écriture asynchrone hors thread UI). */
     fun record(where: String, error: Throwable) {
-        runCatching { write(where, error) }
+        scope.launch { runCatching { write(where, error) } }
     }
 
     @Synchronized
@@ -44,14 +49,14 @@ object CrashLog {
         file.writeText((old + entry).takeLast(MAX_SIZE))
     }
 
+    @Synchronized
     fun read(): String {
         if (!::file.isInitialized || !file.exists()) return ""
         val header = "Yomu ${BuildConfig.VERSION_NAME} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • ${Build.MANUFACTURER} ${Build.MODEL}\n\n"
         return header + file.readText()
     }
 
-    fun hasEntries(): Boolean = ::file.isInitialized && file.exists() && file.length() > 0
-
+    @Synchronized
     fun clear() {
         if (::file.isInitialized) file.delete()
     }

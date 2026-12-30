@@ -25,8 +25,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -54,6 +56,7 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(
     onOpen: (Manga) -> Unit,
     onRead: (key: String, chapterId: String) -> Unit,
+    onOpenWeb: (String) -> Unit,
 ) {
     val entries by Library.entries.collectAsState()
     val progress by Library.progress.collectAsState()
@@ -155,14 +158,27 @@ fun LibraryScreen(
                     } else {
                         IconButton(onClick = {
                             scope.launch {
-                                val n = Library.refreshFromScreen()
-                                snackbar.showSnackbar(
-                                    when (n) {
-                                        0 -> "Pas de nouveaux chapitres"
-                                        1 -> "1 nouveau chapitre"
-                                        else -> "$n nouveaux chapitres"
-                                    }
+                                val r = Library.refreshFromScreen()
+                                val cfUrl = verificationUrl(r.firstError)
+                                val notes = buildList {
+                                    if (r.failed > 0) add("${r.failed} échec(s)")
+                                    if (r.missing > 0) add("${r.missing} source(s) absente(s)")
+                                    if (cfUrl != null && r.added > 0) add("vérification demandée")
+                                }
+                                val suffix = if (notes.isEmpty()) "" else " (${notes.joinToString(", ")})"
+                                val msg = when {
+                                    r.added == 1 -> "1 nouveau chapitre$suffix"
+                                    r.added > 1 -> "${r.added} nouveaux chapitres$suffix"
+                                    cfUrl != null -> "Vérification Cloudflare demandée$suffix"
+                                    r.failed > 0 -> "Échec de la vérification$suffix"
+                                    else -> "Pas de nouveaux chapitres$suffix"
+                                }
+                                val res = snackbar.showSnackbar(
+                                    message = msg,
+                                    actionLabel = if (cfUrl != null) "Ouvrir" else null,
+                                    duration = if (cfUrl != null) SnackbarDuration.Long else SnackbarDuration.Short,
                                 )
+                                if (res == SnackbarResult.ActionPerformed && cfUrl != null) onOpenWeb(cfUrl)
                             }
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Chercher les nouveaux chapitres")

@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.yomu.reader.data.CrashLog
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
 import com.yomu.reader.source.READING_LANG
@@ -172,6 +174,7 @@ private class SearchState : ViewModel() {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                CrashLog.record("GlobalSearch ${source.id}", e)
                 SearchResult.Failed(e.message ?: e.toString())
             }
         }
@@ -181,9 +184,15 @@ private class SearchState : ViewModel() {
 /** Recherche dans toutes les sources à la fois (une ligne par source). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun GlobalSearchScreen(query: String, onBack: () -> Unit, onOpen: (Manga) -> Unit) {
+fun GlobalSearchScreen(
+    query: String,
+    onBack: () -> Unit,
+    onOpen: (Manga) -> Unit,
+    onOpenWeb: (String) -> Unit,
+) {
     val state = viewModel { SearchState() }
-    val sources = remember { SourceManager.all }
+    val installed by TachiExtensions.installed.collectAsState()
+    val sources = remember(installed) { SourceManager.all }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -198,14 +207,20 @@ fun GlobalSearchScreen(query: String, onBack: () -> Unit, onOpen: (Manga) -> Uni
     ) { padding ->
         LazyColumn(Modifier.padding(padding)) {
             items(sources, key = { it.id }) { source ->
-                SourceResults(source, query, state, onOpen)
+                SourceResults(source, query, state, onOpen, onOpenWeb)
             }
         }
     }
 }
 
 @Composable
-private fun SourceResults(source: Source, query: String, state: SearchState, onOpen: (Manga) -> Unit) {
+private fun SourceResults(
+    source: Source,
+    query: String,
+    state: SearchState,
+    onOpen: (Manga) -> Unit,
+    onOpenWeb: (String) -> Unit,
+) {
     val result = state.results[source.id] ?: SearchResult.Loading
     LaunchedEffect(source.id, query) { state.search(source, query) }
     Column(Modifier.padding(vertical = 8.dp)) {
@@ -220,14 +235,15 @@ private fun SourceResults(source: Source, query: String, state: SearchState, onO
         }
         when (val r = result) {
             is SearchResult.Loading -> Box(Modifier.height(8.dp))
-            is SearchResult.Failed -> Text(
-                "Erreur : ${r.message}\nToucher pour réessayer",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { state.search(source, query, retry = true) }
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            )
+            is SearchResult.Failed -> Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text("Erreur : ${r.message}", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    verificationUrl(r.message)?.let { url ->
+                        TextButton(onClick = { onOpenWeb(url) }) { Text("Ouvrir le navigateur") }
+                    }
+                    TextButton(onClick = { state.search(source, query, retry = true) }) { Text("Réessayer") }
+                }
+            }
             is SearchResult.Done -> if (r.mangas.isEmpty()) {
                 Text(
                     "Aucun résultat",

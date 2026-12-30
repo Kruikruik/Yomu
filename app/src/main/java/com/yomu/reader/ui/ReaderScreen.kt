@@ -50,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -90,8 +91,8 @@ import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.Disposable
 import coil.request.ImageRequest
+import com.yomu.reader.data.CrashLog
 import com.yomu.reader.data.Library
-import com.yomu.reader.data.MangaCache
 import com.yomu.reader.data.PageSizes
 import com.yomu.reader.data.Prefs
 import com.yomu.reader.data.ReaderMode
@@ -99,6 +100,7 @@ import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.keyOf
 import com.yomu.reader.net.SkipDecoding
 import com.yomu.reader.source.SourceManager
+import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -116,7 +118,9 @@ fun ReaderScreen(
     onOpenWeb: (String) -> Unit,
 ) {
     val key = keyOf(sourceId, mangaId)
-    val source = remember(sourceId) { SourceManager.get(sourceId) }
+    val installed by TachiExtensions.installed.collectAsState()
+    val extensionsLoaded by TachiExtensions.loaded.collectAsState()
+    val source = remember(sourceId, installed) { SourceManager.get(sourceId) }
     val headers = remember(source) { source?.imageHeaders ?: emptyMap() }
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -160,7 +164,7 @@ fun ReaderScreen(
     }
 
     // Liste des chapitres (si l'appli a été relancée directement sur le lecteur).
-    LaunchedEffect(key) {
+    LaunchedEffect(key, source) {
         if (chapters.isEmpty() && source != null) {
             try {
                 val ch = source.chapters(mangaId)
@@ -168,17 +172,19 @@ fun ReaderScreen(
                 chapters = ch
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                CrashLog.record("ReaderScreen.chapters $sourceId", e)
             }
         }
     }
 
     // Pages du chapitre courant.
-    LaunchedEffect(chapterId, attempt) {
+    val missingSource = source == null && extensionsLoaded
+    LaunchedEffect(chapterId, attempt, source, missingSource) {
         error = null
         if (loaded?.first == chapterId) return@LaunchedEffect
         if (source == null) {
-            error = "Source introuvable"
+            if (missingSource) error = "Source introuvable"
             return@LaunchedEffect
         }
         try {
@@ -187,6 +193,7 @@ fun ReaderScreen(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            CrashLog.record("ReaderScreen.pages $sourceId", e)
             error = e.message ?: e.toString()
         }
     }
@@ -197,7 +204,7 @@ fun ReaderScreen(
     // La liste va du plus récent au plus ancien.
     val nextChapter = if (index > 0) chapters[index - 1] else null
     val prevChapter = if (index >= 0) chapters.getOrNull(index + 1) else null
-    val mangaTitle = remember(key) { MangaCache.get(key)?.title ?: Library.get(key)?.manga?.title.orEmpty() }
+    val mangaTitle = remember(key) { Library.mangaFor(key)?.title.orEmpty() }
 
     val goTo = remember(key) {
         { ch: Chapter ->
@@ -301,6 +308,7 @@ fun ReaderScreen(
                             onNext = goTo,
                             continuous = continuous,
                             targetWidthPx = targetW,
+                            onOpenWeb = onOpenWeb,
                         )
                     } else {
                         PagedReader(
@@ -315,6 +323,7 @@ fun ReaderScreen(
                             onEndReached = onEndReached,
                             targetWidthPx = targetW,
                             targetHeightPx = targetH,
+                            onOpenWeb = onOpenWeb,
                         )
                     }
                 }
@@ -516,6 +525,7 @@ private fun WebtoonReader(
     onNext: (Chapter) -> Unit,
     continuous: Boolean,
     targetWidthPx: Int,
+    onOpenWeb: (String) -> Unit,
 ) {
     val state = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceIn(0, pages.lastIndex))
     val nextCallback by rememberUpdatedState(onNext)
@@ -616,6 +626,7 @@ private fun WebtoonReader(
                     headers = headers,
                     modifier = Modifier.fillMaxWidth(),
                     targetWidthPx = targetWidthPx,
+                    onOpenWeb = onOpenWeb,
                 )
             }
             item(key = "end", contentType = "end") {
@@ -665,6 +676,7 @@ private fun PagedReader(
     onEndReached: () -> Unit,
     targetWidthPx: Int,
     targetHeightPx: Int,
+    onOpenWeb: (String) -> Unit,
 ) {
     val pagerState = rememberPagerState(initialPage = initialPage.coerceIn(0, pages.lastIndex)) { pages.size }
     val scope = rememberCoroutineScope()
@@ -703,6 +715,7 @@ private fun PagedReader(
             pagerState = pagerState,
             targetWidthPx = targetWidthPx,
             targetHeightPx = targetHeightPx,
+            onOpenWeb = onOpenWeb,
             onZoomChange = { zoomed = it },
             onTap = { x, width ->
                 val third = width / 3f
@@ -731,6 +744,7 @@ private fun ZoomablePage(
     pagerState: PagerState,
     targetWidthPx: Int,
     targetHeightPx: Int,
+    onOpenWeb: (String) -> Unit,
     onZoomChange: (Boolean) -> Unit,
     onTap: (Float, Float) -> Unit,
 ) {
@@ -799,6 +813,7 @@ private fun ZoomablePage(
             scale = ContentScale.Fit,
             targetWidthPx = targetWidthPx,
             targetHeightPx = targetHeightPx,
+            onOpenWeb = onOpenWeb,
         )
     }
 }

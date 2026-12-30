@@ -2,8 +2,10 @@ package com.yomu.reader.net
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,6 +27,12 @@ object Http {
             .readTimeout(40, TimeUnit.SECONDS)
             // Même cookies que la WebView : les sessions Cloudflare servent aussi ici.
             .cookieJar(WebCookies)
+            // Propage l'annulation (scroll rapide, sortie du lecteur) vers l'appel interne des extensions.
+            .eventListener(object : EventListener() {
+                override fun canceled(call: Call) {
+                    com.yomu.reader.tachi.TachiImageInterceptor.cancelInner(call)
+                }
+            })
             // Images des extensions Tachiyomi : chargées par le client de l'extension.
             .addInterceptor(com.yomu.reader.tachi.TachiImageInterceptor)
             .addInterceptor { chain ->

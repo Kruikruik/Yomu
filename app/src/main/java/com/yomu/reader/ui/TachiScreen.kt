@@ -59,6 +59,7 @@ import com.yomu.reader.tachi.InstallResult
 import com.yomu.reader.tachi.InstalledTachiExtension
 import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Onglet « Extensions » : dépôts Tachiyomi/Mihon, extensions disponibles et installées. */
@@ -68,41 +69,58 @@ fun TachiScreen() {
     val scope = rememberCoroutineScope()
     val repos by TachiExtensions.repos.collectAsState()
     val installed by TachiExtensions.installed.collectAsState()
+    val extensionsLoaded by TachiExtensions.loaded.collectAsState()
 
     var tab by rememberSaveable {
         mutableIntStateOf(
             when {
                 repos.isEmpty() -> 2
-                installed.isEmpty() -> 1
+                extensionsLoaded && installed.isEmpty() -> 1
                 else -> 0
             }
         )
     }
-    var available by remember { mutableStateOf<List<AvailableExtension>?>(null) }
+    var available by remember { mutableStateOf(TachiExtensions.cachedAvailable()) }
     var repoErrors by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+    var refreshToken by remember { mutableIntStateOf(0) }
     val installing = remember { mutableStateMapOf<String, Boolean>() }
     var message by remember { mutableStateOf<String?>(null) }
     var trustRequest by remember { mutableStateOf<Pair<AvailableExtension, InstallResult.NeedsTrust>?>(null) }
     var toUninstall by remember { mutableStateOf<InstalledTachiExtension?>(null) }
 
     fun refresh(force: Boolean = false) {
+        refreshJob?.cancel()
+        val token = ++refreshToken
         if (repos.isEmpty()) {
             available = emptyList()
+            repoErrors = emptyList()
+            loading = false
             return
         }
+        if (!force) {
+            TachiExtensions.cachedAvailable()?.let { cached ->
+                available = cached
+                repoErrors = emptyList()
+                loading = false
+                return
+            }
+        }
         loading = true
-        scope.launch {
+        refreshJob = scope.launch {
             try {
                 val (list, errors) = TachiExtensions.fetchAvailable(force)
-                available = list
-                repoErrors = errors
+                if (refreshToken == token) {
+                    available = list
+                    repoErrors = errors
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                message = e.message ?: e.toString()
+                if (refreshToken == token) message = e.message ?: e.toString()
             } finally {
-                loading = false
+                if (refreshToken == token) loading = false
             }
         }
     }

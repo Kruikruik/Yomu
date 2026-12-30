@@ -15,8 +15,10 @@ import dalvik.system.DelegateLastClassLoader
 import dalvik.system.PathClassLoader
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.SourceFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -34,6 +36,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -123,7 +126,11 @@ object TachiExtensions {
     private lateinit var stateFile: File
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
-    private val loaded = CountDownLatch(1)
+    private val loadLatch = CountDownLatch(1)
+    private var loadJob: Job? = null
+
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     private val _repos = MutableStateFlow<List<TachiRepo>>(emptyList())
     val repos: StateFlow<List<TachiRepo>> = _repos.asStateFlow()
@@ -137,10 +144,10 @@ object TachiExtensions {
     private fun updateInstalled(transform: (List<InstalledTachiExtension>) -> List<InstalledTachiExtension>) {
         synchronized(lock) {
             val next = transform(_installed.value)
-            _installed.value = next
             val map = HashMap<String, TachiSource>()
             next.forEach { ext -> ext.sources.forEach { map[it.id] = it } }
             sourceIndex.set(map)
+            _installed.value = next
         }
     }
 
@@ -153,13 +160,19 @@ object TachiExtensions {
         extDir = File(app.filesDir, "tachi-exts").apply { mkdirs() }
         stateFile = File(app.filesDir, "tachi-state.json")
         readState()
-        scope.launch {
+        loadJob = scope.launch {
             try {
                 reloadInstalled()
             } finally {
-                loaded.countDown()
+                _loaded.value = true
+                loadLatch.countDown()
             }
         }
+    }
+
+    /** Attend la fin du chargement initial sans bloquer le thread appelant. */
+    suspend fun awaitLoaded() {
+        loadJob?.join()
     }
 
     // =================================================================== sources
@@ -167,13 +180,19 @@ object TachiExtensions {
     /** Sources en anglais de toutes les extensions chargées (tournent déjà sur Dispatchers.IO). */
     fun sources(): List<Source> = _installed.value.flatMap { it.englishSources }
 
-    /** Toutes langues confondues, pour qu'une série déjà dans la bibliothèque reste lisible. */
-    fun sourceById(id: String): Source? = tachiSource(id)
+    /** Lookup non bloquant, toutes langues confondues (pour l'UI : observer [installed] et [loaded]). */
+    fun sourceById(id: String): Source? = sourceNow(id)
 
-    /** Attend (3 s max) le chargement initial, pour que la bibliothèque retrouve ses sources au démarrage. */
+    fun sourceNow(id: String): TachiSource? =
+        if (id.startsWith("tachi-")) sourceIndex.get()[id] else null
+
+    /**
+     * Réservé aux threads réseau ([TachiImageInterceptor]) : attend le chargement initial
+     * des extensions au démarrage avant de router l'image. Ne jamais appeler sur le thread UI.
+     */
     fun tachiSource(id: String): TachiSource? {
         if (!id.startsWith("tachi-")) return null
-        if (loaded.count > 0) loaded.await(3, TimeUnit.SECONDS)
+        if (loadLatch.count > 0) loadLatch.await(10, TimeUnit.SECONDS)
         return sourceIndex.get()[id]
     }
 
@@ -194,6 +213,8 @@ object TachiExtensions {
         val repo = candidates.firstNotNullOfOrNull { candidate ->
             try {
                 readRepo(base, candidate)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 if (firstError == null) firstError = e
                 null
@@ -250,8 +271,14 @@ object TachiExtensions {
     @Volatile
     private var availableCache: AvailableCache? = null
 
+    /** Liste déjà en cache pour les dépôts actuels (évite un flash de chargement au retour sur l'onglet). */
+    fun cachedAvailable(): List<AvailableExtension>? {
+        val c = availableCache ?: return null
+        return if (c.repos == _repos.value && SystemClock.elapsedRealtime() - c.at < AVAILABLE_TTL_MS) c.extensions else null
+    }
+
     /**
-     * Liste les extensions de tous les dépôts. Les dépôts en erreur sont renvoyés à part.
+     * Liste les extensions de tous les dépôts en parallèle. Les dépôts en erreur sont renvoyés à part.
      * La liste est gardée une heure, sauf si [force] est vrai (bouton « Actualiser »).
      */
     suspend fun fetchAvailable(force: Boolean = false): Pair<List<AvailableExtension>, List<String>> = withContext(Dispatchers.IO) {
@@ -261,18 +288,25 @@ object TachiExtensions {
                 return@withContext it.extensions to emptyList<String>()
             }
         }
-        val errors = ArrayList<String>()
-        val all = repos.flatMap { repo ->
-            try {
-                fetchExtensions(repo)
-            } catch (e: Exception) {
-                errors += "${repo.name} : ${e.message ?: e.toString()}"
-                emptyList()
-            }
+        val errors = Collections.synchronizedList(ArrayList<String>())
+        val all = coroutineScope {
+            repos.map { repo ->
+                async {
+                    try {
+                        fetchExtensions(repo)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        errors += "${repo.name} : ${e.message ?: e.toString()}"
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
         }
         val sorted = all.sortedWith(compareBy({ it.lang }, { it.name.lowercase() }))
-        if (errors.isEmpty()) availableCache = AvailableCache(repos, SystemClock.elapsedRealtime(), sorted)
-        sorted to errors
+        val errorList = errors.toList()
+        if (errorList.isEmpty()) availableCache = AvailableCache(repos, SystemClock.elapsedRealtime(), sorted)
+        sorted to errorList
     }
 
     private fun fetchExtensions(repo: TachiRepo): List<AvailableExtension> {
@@ -359,6 +393,8 @@ object TachiExtensions {
                 tmp.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
             }
             installFile(tmp, ext.repo.fingerprint)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             CrashLog.record("TachiExtensions.install", e)
             InstallResult.Failed(e.message ?: e.toString())

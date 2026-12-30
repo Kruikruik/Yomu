@@ -76,11 +76,14 @@ fun MoreScreen() {
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             message = try {
-                val text = Library.exportJson()
                 withContext(Dispatchers.IO) {
+                    val text = Library.exportJson()
                     context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                        ?: throw IllegalStateException("impossible d'ouvrir le fichier")
                 }
                 "Sauvegarde exportée"
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 "Échec de l'export : ${e.message}"
             }
@@ -89,11 +92,14 @@ fun MoreScreen() {
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             message = try {
-                val text = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
-                } ?: throw IllegalStateException("fichier illisible")
-                val n = Library.importJson(text)
+                val n = withContext(Dispatchers.IO) {
+                    val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+                        ?: throw IllegalStateException("fichier illisible")
+                    Library.importJson(text)
+                }
                 "Sauvegarde restaurée ($n série(s) ajoutée(s))"
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 "Échec de la restauration : ${e.message}"
             }
