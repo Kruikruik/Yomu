@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONArray
@@ -170,9 +171,9 @@ object TachiExtensions {
         }
     }
 
-    /** Attend la fin du chargement initial sans bloquer le thread appelant. */
+    /** Attend la fin du chargement initial (10 s max) sans bloquer le thread appelant. */
     suspend fun awaitLoaded() {
-        loadJob?.join()
+        withTimeoutOrNull(10_000L) { loadJob?.join() }
     }
 
     // =================================================================== sources

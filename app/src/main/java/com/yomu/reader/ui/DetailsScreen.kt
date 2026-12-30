@@ -36,6 +36,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -114,6 +116,7 @@ fun DetailsScreen(
     var reload by remember { mutableIntStateOf(0) }
     var descExpanded by remember { mutableStateOf(false) }
     var ascending by rememberSaveable { mutableStateOf(false) }
+    var onlyUnread by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var menu by remember { mutableStateOf(false) }
     var migrateDialog by remember { mutableStateOf(false) }
@@ -125,7 +128,10 @@ fun DetailsScreen(
     val inLibrary = remember(entries, key) { Library.contains(key) }
     val progress = progressMap[key] ?: Progress()
     val list = chapters.orEmpty()
-    val shown = remember(list, ascending) { if (ascending) list.asReversed() else list }
+    val shown = remember(list, ascending, onlyUnread, progress.read) {
+        val base = if (onlyUnread) list.filter { it.id !in progress.read } else list
+        if (ascending) base.asReversed() else base
+    }
     val unread = remember(list, progress.read) { list.count { it.id !in progress.read } }
 
     if (migrateDialog) {
@@ -160,12 +166,16 @@ fun DetailsScreen(
     val missingSource = source == null && extensionsLoaded
     LaunchedEffect(key, reload, source, missingSource) {
         if (source == null) {
+            loading = false
             error = if (missingSource) "Source introuvable" else null
             return@LaunchedEffect
         }
         // Sans isDetailed, une série sans description serait retéléchargée à chaque retour du lecteur.
         val complete = manga?.description != null || MangaCache.isDetailed(key)
-        if (reload == 0 && chapters != null && complete) return@LaunchedEffect
+        if (reload == 0 && chapters != null && complete) {
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         error = null
         try {
@@ -294,7 +304,12 @@ fun DetailsScreen(
                     Loading()
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                PullToRefreshBox(
+                    isRefreshing = loading,
+                    onRefresh = { if (!loading) reload++ },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                LazyColumn(contentPadding = PaddingValues(bottom = 96.dp), modifier = Modifier.fillMaxSize()) {
                     item(key = "header") {
                         Header(
                             manga = m,
@@ -347,7 +362,14 @@ fun DetailsScreen(
                                     )
                                 }
                             }
-                            if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            if (list.isNotEmpty()) {
+                                FilterChip(
+                                    selected = onlyUnread,
+                                    onClick = { onlyUnread = !onlyUnread },
+                                    label = { Text("Non lus") },
+                                )
+                                Spacer(Modifier.width(4.dp))
+                            }
                             TextButton(onClick = { ascending = !ascending }) {
                                 Text(if (ascending) "Anciens ↑" else "Récents ↓")
                             }
@@ -370,6 +392,18 @@ fun DetailsScreen(
                         item(key = "empty") {
                             Text("Aucun chapitre disponible.", modifier = Modifier.padding(16.dp))
                         }
+                    } else if (onlyUnread && list.isNotEmpty() && shown.isEmpty()) {
+                        item(key = "all_read") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Tous les chapitres sont lus.", modifier = Modifier.weight(1f))
+                                TextButton(onClick = { onlyUnread = false }) { Text("Tout afficher") }
+                            }
+                        }
                     }
                     items(shown, key = { it.id }, contentType = { "chapter" }) { ch ->
                         ChapterRow(
@@ -389,6 +423,7 @@ fun DetailsScreen(
                             },
                         )
                     }
+                }
                 }
             }
         }

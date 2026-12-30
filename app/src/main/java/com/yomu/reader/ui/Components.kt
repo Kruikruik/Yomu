@@ -47,6 +47,7 @@ import coil.size.Precision
 import coil.size.Scale
 import coil.size.Size
 import com.yomu.reader.data.PageSizes
+import com.yomu.reader.data.RefreshResult
 import com.yomu.reader.model.Manga
 import com.yomu.reader.tachi.TachiSource
 
@@ -156,6 +157,25 @@ fun CenterMessage(text: String, action: String? = null, onAction: () -> Unit = {
 /** Adresse à ouvrir quand un site demande une vérification (message de CloudflareInterceptor), sinon null. */
 fun verificationUrl(error: String?): String? =
     error?.takeIf { "vérification Cloudflare" in it }?.let { URL_REGEX.find(it)?.value }
+
+/** Formate le résultat d'une actualisation de la bibliothèque (message + éventuelle URL Cloudflare). */
+fun formatRefreshMessage(r: RefreshResult): Pair<String, String?> {
+    val cfUrl = verificationUrl(r.firstError)
+    val notes = buildList {
+        if (r.failed > 0) add("${r.failed} échec(s)")
+        if (r.missing > 0) add("${r.missing} série(s) sans source")
+        if (cfUrl != null && r.added > 0) add("vérification demandée")
+    }
+    val suffix = if (notes.isEmpty()) "" else " (${notes.joinToString(", ")})"
+    val msg = when {
+        r.added == 1 -> "1 nouveau chapitre$suffix"
+        r.added > 1 -> "${r.added} nouveaux chapitres$suffix"
+        cfUrl != null -> "Vérification Cloudflare demandée$suffix"
+        r.failed > 0 -> "Échec de la vérification$suffix"
+        else -> "Pas de nouveaux chapitres$suffix"
+    }
+    return msg to cfUrl
+}
 
 /** Erreur en plein écran. Si le site demande une vérification, propose de l'ouvrir directement. */
 @Composable

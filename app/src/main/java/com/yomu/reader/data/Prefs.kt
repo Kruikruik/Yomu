@@ -11,6 +11,7 @@ enum class ReaderMode(val label: String) {
 }
 
 enum class LibrarySort(val label: String) {
+    LAST_UPDATE("Dernière sortie"),
     LAST_READ("Dernière lecture"),
     UNREAD("Non lus"),
     TITLE("Titre"),
@@ -56,6 +57,11 @@ object Prefs {
     var continuousWebtoon: Boolean
         get() = sp.getBoolean("continuous_webtoon", true)
         set(value) { sp.edit().putBoolean("continuous_webtoon", value).apply() }
+
+    /** Ignore les séries terminées ou annulées lors de l'actualisation (économise batterie et requêtes). */
+    var skipCompletedOnRefresh: Boolean
+        get() = sp.getBoolean("skip_completed_refresh", true)
+        set(value) { sp.edit().putBoolean("skip_completed_refresh", value).apply() }
 
     var lastAppUpdateCheck: Long
         get() = sp.getLong("last_app_check", 0L)

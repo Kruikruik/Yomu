@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -54,6 +56,7 @@ import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
 import com.yomu.reader.source.SourceManager
 import com.yomu.reader.tachi.TachiExtensions
+import eu.kanade.tachiyomi.source.model.FilterList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.filterNotNull
@@ -63,13 +66,25 @@ private const val POPULAR = 0
 private const val LATEST = 1
 private const val SEARCH = 2
 
-/** Garde le catalogue pendant qu'on regarde une série : au retour, on retrouve la même liste au même endroit. */
+/** Clé immuable (évite FilterList dont equals() renvoie toujours false). */
+internal data class BrowseRequest(
+    val listing: Int,
+    val submitted: String,
+    val filterVersion: Int,
+    val reloadKey: Int,
+)
+
+/** Garde le catalogue et les filtres pendant qu'on regarde une série : au retour, on retrouve la même liste au même endroit. */
 class BrowseState : ViewModel() {
     val results = mutableStateListOf<Manga>()
     var page by mutableIntStateOf(0)
     var hasNext by mutableStateOf(true)
     var reloadKey by mutableIntStateOf(0)
-    var loadedFor: Triple<Int, String, Int>? = null
+    var filterVersion by mutableIntStateOf(0)
+    var filtersActive by mutableStateOf(false)
+    var filterList: FilterList? = null
+    var filterSourceId: String? = null
+    internal var loadedFor: BrowseRequest? = null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,9 +101,19 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
     var listing by rememberSaveable { mutableIntStateOf(POPULAR) }
     var query by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf("") }
+    var showFilters by remember { mutableStateOf(false) }
     val state = viewModel { BrowseState() }
+    val filters = remember(source, state.filterVersion) {
+        if (state.filterList == null || state.filterSourceId != source.id) {
+            state.filterList = source.filters()
+            state.filterSourceId = source.id
+            state.filtersActive = false
+        }
+        state.filterList!!
+    }
+    val hasFilters = filters.isNotEmpty()
     val results = state.results
-    val wanted = Triple(listing, submitted, state.reloadKey)
+    val wanted = BrowseRequest(listing, submitted, state.filterVersion, state.reloadKey)
     var loading by remember { mutableStateOf(state.loadedFor != wanted) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -103,7 +128,7 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
         try {
             val res = when (listing) {
                 LATEST -> source.latest(p)
-                SEARCH -> source.search(submitted, p)
+                SEARCH -> source.search(submitted, p, if (state.filtersActive) filters else source.filters())
                 else -> source.popular(p)
             }
             res.mangas.forEach { MangaCache.put(it) }
@@ -148,6 +173,29 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
             .collect { fetch(it + 1) }
     }
 
+    if (showFilters && hasFilters) {
+        TachiFilterSheet(
+            filters = filters,
+            filterVersion = state.filterVersion,
+            onApply = {
+                submitted = query.trim()
+                listing = SEARCH
+                state.filtersActive = true
+                state.filterVersion++
+                showFilters = false
+                focus.clearFocus()
+            },
+            onReset = {
+                state.filterList = source.filters()
+                state.filtersActive = false
+                state.filterVersion++
+                showFilters = false
+                if (submitted.isEmpty()) listing = POPULAR
+            },
+            onDismiss = { showFilters = false },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -155,6 +203,18 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour")
+                    }
+                },
+                actions = {
+                    if (hasFilters) {
+                        IconButton(onClick = { showFilters = true }) {
+                            BadgedBox(badge = { if (listing == SEARCH && state.filtersActive) Badge() }) {
+                                Icon(
+                                    YomuIcons.FilterList,
+                                    contentDescription = if (state.filtersActive) "Filtres (actifs)" else "Filtres",
+                                )
+                            }
+                        }
                     }
                 },
             )
@@ -178,13 +238,14 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                     if (query.isNotEmpty()) {
                         IconButton(onClick = {
                             query = ""
-                            if (listing == SEARCH) listing = POPULAR
+                            submitted = ""
+                            if (listing == SEARCH && !state.filtersActive) listing = POPULAR
                         }) { Icon(Icons.Default.Close, contentDescription = "Effacer") }
                     }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {
-                    if (query.isNotBlank()) {
+                    if (query.isNotBlank() || state.filtersActive) {
                         submitted = query.trim()
                         listing = SEARCH
                         focus.clearFocus()
@@ -197,8 +258,13 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
             ) {
                 FilterChip(selected = listing == POPULAR, onClick = { listing = POPULAR }, label = { Text("Populaires") })
                 FilterChip(selected = listing == LATEST, onClick = { listing = LATEST }, label = { Text("Récents") })
-                if (submitted.isNotEmpty()) {
-                    FilterChip(selected = listing == SEARCH, onClick = { listing = SEARCH }, label = { Text("« $submitted »") })
+                if (submitted.isNotEmpty() || state.filtersActive) {
+                    val label = when {
+                        submitted.isNotEmpty() && state.filtersActive -> "« $submitted » • Filtré"
+                        submitted.isNotEmpty() -> "« $submitted »"
+                        else -> "Filtré"
+                    }
+                    FilterChip(selected = listing == SEARCH, onClick = { listing = SEARCH }, label = { Text(label) })
                 }
             }
             Box(Modifier.fillMaxSize()) {
