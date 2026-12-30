@@ -33,7 +33,7 @@ const val READING_LANG = "en"
 object SourceManager {
     /** Sources en anglais installées par l'utilisateur, triées par nom. */
     val all: List<Source>
-        get() = TachiExtensions.sources().sortedBy { it.name.lowercase() }
+        get() = TachiExtensions.sources().distinctBy { it.id }.sortedBy { it.name.lowercase() }
 
     /** Cherche toutes langues confondues pour qu'une série déjà en bibliothèque reste lisible. */
     fun get(id: String): Source? = TachiExtensions.sourceById(id)

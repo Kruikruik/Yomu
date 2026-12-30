@@ -146,7 +146,7 @@ object Library {
         if (contains(manga.key)) {
             rememberManga(manga) // la série reste dans l'historique
             updateEntries { list -> list.filterNot { it.manga.key == manga.key } }
-            storedChapters.remove(manga.key)
+            storedChapters.remove(manga.key)?.let { ChapterCache.put(manga.key, it) } // pour « Continuer » dans l'historique
         } else {
             updateEntries { list -> list + LibraryEntry(manga, System.currentTimeMillis()) }
             if (chapters != null) {
@@ -179,6 +179,8 @@ object Library {
             return 0
         }
         val previous = storedChapters[key]
+        // Panne du site : garder l'ancienne liste, sinon tout reviendrait comme « nouveau » la fois d'après.
+        if (chapters.isEmpty() && !previous.isNullOrEmpty()) return 0
         storedChapters[key] = chapters
         var fresh = 0
         if (previous != null) {
@@ -367,8 +369,10 @@ object Library {
 
     // ------------------------------------------------------- persistance
 
-    private fun writeAtomic(target: File, text: String) {
+    /** [content] est calculé dans le verrou : une écriture ne peut pas être écrasée par une version plus ancienne. */
+    private inline fun writeAtomic(target: File, content: () -> String) {
         synchronized(writeLock) {
+            val text = content()
             val tmp = File(target.path + ".tmp")
             tmp.writeText(text)
             if (!tmp.renameTo(target)) {
@@ -393,7 +397,7 @@ object Library {
                         false
                     }
                 }
-                if (shouldWrite) writeAtomic(file, toJson().toString())
+                if (shouldWrite) writeAtomic(file) { toJson().toString() }
             }
         }
     }
@@ -408,7 +412,7 @@ object Library {
             true
         }
         if (shouldWrite) {
-            scope.launch { writeAtomic(file, toJson().toString()) }
+            scope.launch { writeAtomic(file) { toJson().toString() } }
         }
     }
 
@@ -427,7 +431,7 @@ object Library {
                     obj.put(k, arr)
                 }
             }
-            writeAtomic(chaptersFile, obj.toString())
+            writeAtomic(chaptersFile) { obj.toString() }
         }
     }
 
@@ -518,7 +522,7 @@ object Library {
         while (keys.hasNext()) {
             val key = keys.next()
             val arr = json.optJSONArray(key) ?: continue
-            storedChapters.putIfAbsent(key, (0 until arr.length()).mapNotNull { chapterFromJson(arr.getJSONObject(it)) })
+            storedChapters.putIfAbsent(key, (0 until arr.length()).mapNotNull { chapterFromJson(arr.getJSONObject(it)) }.distinctBy { it.id })
         }
     }
 

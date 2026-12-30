@@ -191,7 +191,7 @@ fun buildPageRequest(
         if (attempt > 0) setParameter("attempt", attempt, memoryCacheKey = null)
     }
     // Réduit les grandes images à la taille demandée, mais n'agrandit jamais les petites : sans ça, le
-    // préchargement fabriquait des images géantes en mode Pages.
+    // préchargement fabriquait des images géantes, refusées ensuite par l'affichage.
     .scale(Scale.FIT)
     .precision(Precision.INEXACT)
     .crossfade(false)

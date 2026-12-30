@@ -29,6 +29,7 @@ Dépôt : https://github.com/Kruikruik/Yomu (public). Réponds à l'utilisateur 
 - Vérification lancée depuis un écran : `Library.refreshFromScreen()`, sinon elle s'arrête quand on change d'écran.
 - Lecteur : `PageImage` utilise `AsyncImage` (sans sous-composition) avec `buildPageRequest()` partagé avec le préchargement mémoire (+1 en RAM à la largeur d'écran, +2..+4 sur disque sans décodage) ; ne pas passer `currentPage` en `initialPage` au lecteur (provoquerait une recomposition à chaque page).
 - Images : `SingleFlightInterceptor` évite de télécharger deux fois la même page (préchargement + affichage) ; `precision(INEXACT)` empêche d'agrandir les petites images. Ne pas les retirer : batterie et données.
+- `TachiSource.fetchImage()` ne doit lever que des `IOException` : toute autre exception dans un intercepteur OkHttp ferme l'appli.
 - `LaunchedEffect` : ne jamais mettre dans ses clés un état que l'effet modifie lui-même (boucle de requêtes déjà vue dans `BrowseScreen`).
 - Lecteur : l'écran reste allumé 5 min après le dernier toucher, puis Android reprend la main.
 - Compiler sur le PC (facultatif, demande JDK 17 + SDK Android) : `.\gradlew.bat assembleRelease`.
