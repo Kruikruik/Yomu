@@ -145,7 +145,7 @@ fun HistoryScreen(onOpenManga: (String) -> Unit, onRead: (key: String, chapterId
                             ListItem(
                                 leadingContent = {
                                     AsyncImage(
-                                        model = row.manga.cover,
+                                        model = rememberCoverRequest(row.manga),
                                         contentDescription = "Voir la fiche",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier

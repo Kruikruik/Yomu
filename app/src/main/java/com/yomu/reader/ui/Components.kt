@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Dimension
 import coil.size.Precision
@@ -47,8 +48,24 @@ import coil.size.Scale
 import coil.size.Size
 import com.yomu.reader.data.PageSizes
 import com.yomu.reader.model.Manga
+import com.yomu.reader.tachi.TachiSource
 
 private val URL_REGEX = Regex("https?://\\S+")
+
+/** Construit une requête Coil pour une couverture, routée via le client et les en-têtes de l'extension. */
+@Composable
+fun rememberCoverRequest(manga: Manga): Any? {
+    val url = manga.cover ?: return null
+    if (!manga.sourceId.startsWith("tachi-")) return url
+    val context = LocalContext.current
+    return remember(url, manga.sourceId) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .addHeader(TachiSource.ROUTE_HEADER, manga.sourceId)
+            .addHeader(TachiSource.COVER_HEADER, "1")
+            .build()
+    }
+}
 
 @Composable
 fun MangaCard(
@@ -72,7 +89,7 @@ fun MangaCard(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             AsyncImage(
-                model = manga.cover,
+                model = rememberCoverRequest(manga),
                 contentDescription = manga.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -188,7 +205,11 @@ fun buildPageRequest(
             val h = if (targetHeightPx > 0) Dimension.Pixels(targetHeightPx) else Dimension.Undefined
             size(Size(Dimension.Pixels(targetWidthPx), h))
         }
-        if (attempt > 0) setParameter("attempt", attempt, memoryCacheKey = null)
+        if (attempt > 0) {
+            setParameter("attempt", attempt, memoryCacheKey = null)
+            diskCachePolicy(CachePolicy.WRITE_ONLY)
+            memoryCachePolicy(CachePolicy.WRITE_ONLY)
+        }
     }
     // Réduit les grandes images à la taille demandée, mais n'agrandit jamais les petites : sans ça, le
     // préchargement fabriquait des images géantes, refusées ensuite par l'affichage.
@@ -210,10 +231,12 @@ fun PageImage(
     placeholderHeight: Dp = 480.dp,
     targetWidthPx: Int = 0,
     targetHeightPx: Int = 0,
+    onOpenWeb: ((String) -> Unit)? = null,
 ) {
     var attempt by remember(url) { mutableIntStateOf(0) }
     // 0 = chargement, 1 = succès, 2 = erreur
     var loadState by remember(url, attempt) { mutableIntStateOf(0) }
+    var errorMsg by remember(url, attempt) { mutableStateOf<String?>(null) }
     val isFillWidth = scale == ContentScale.FillWidth
     var knownRatio by remember(url, isFillWidth) { mutableStateOf(if (isFillWidth) PageSizes.get(url) else null) }
     val context = LocalContext.current
@@ -237,6 +260,7 @@ fun PageImage(
             onLoading = { loadState = 0 },
             onSuccess = { state ->
                 loadState = 1
+                errorMsg = null
                 if (isFillWidth) {
                     val d = state.result.drawable
                     if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
@@ -246,21 +270,38 @@ fun PageImage(
                     }
                 }
             },
-            onError = { loadState = 2 },
+            onError = { state ->
+                loadState = 2
+                errorMsg = state.result.throwable.message
+            },
         )
         when (loadState) {
             0 -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
-            2 -> Box(
+            2 -> Column(
                 Modifier
                     .matchParentSize()
-                    .clickable { attempt++ },
-                contentAlignment = Alignment.Center,
+                    .clickable { attempt++ }
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    "Image non chargée\nToucher pour réessayer",
-                    textAlign = TextAlign.Center,
-                    color = Color.White,
-                )
+                val cfUrl = verificationUrl(errorMsg)
+                if (cfUrl != null && onOpenWeb != null) {
+                    Text(
+                        "Vérification Cloudflare demandée",
+                        textAlign = TextAlign.Center,
+                        color = Color.White,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { onOpenWeb(cfUrl) }) { Text("Ouvrir le navigateur") }
+                    TextButton(onClick = { attempt++ }) { Text("Réessayer") }
+                } else {
+                    Text(
+                        "Image non chargée\nToucher pour réessayer",
+                        textAlign = TextAlign.Center,
+                        color = Color.White,
+                    )
+                }
             }
         }
     }

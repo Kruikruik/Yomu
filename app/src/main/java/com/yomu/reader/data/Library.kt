@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import com.yomu.reader.model.Chapter
 import com.yomu.reader.model.Manga
 import com.yomu.reader.source.SourceManager
+import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,13 @@ data class Progress(
     val lastReadAt: Long = 0L,
 )
 
+data class RefreshResult(
+    val added: Int,
+    val failed: Int = 0,
+    val missing: Int = 0,
+    val firstError: String? = null,
+)
+
 fun splitKey(key: String): Pair<String, String> = key.substringBefore("::") to key.substringAfter("::")
 
 /**
@@ -60,6 +68,7 @@ object Library {
     private var chaptersLoadJob: Job? = null
     private val writeLock = Any()
     private val saveLock = Any()
+    private val chaptersLock = Any()
     private val refreshMutex = Mutex()
 
     /** Chapitres modifiés pendant une vérification : écrits en une fois à la fin. */
@@ -67,6 +76,8 @@ object Library {
     private var chaptersPending = false
     @Volatile
     private var dirty = false
+    @Volatile
+    private var chaptersDirty = false
 
     private val _entries = MutableStateFlow<List<LibraryEntry>>(emptyList())
     val entries: StateFlow<List<LibraryEntry>> = _entries.asStateFlow()
@@ -95,11 +106,17 @@ object Library {
         chaptersFile = File(context.filesDir, "chapters.json")
         // Chargé tout de suite, exprès : une sauvegarde ou un ajout fait avant la fin du chargement
         // écraserait la bibliothèque.
-        if (file.exists()) runCatching { load(JSONObject(file.readText())) }
+        if (file.exists()) {
+            runCatching { load(JSONObject(file.readText())) }
+                .onFailure { CrashLog.record("Library.init", it) }
+        }
         // Le gros fichier des chapitres se charge en arrière-plan : démarrage plus rapide.
         chaptersLoadJob = scope.launch {
             try {
-                if (chaptersFile.exists()) runCatching { loadChapters(JSONObject(chaptersFile.readText())) }
+                if (chaptersFile.exists()) {
+                    runCatching { loadChapters(JSONObject(chaptersFile.readText())) }
+                        .onFailure { CrashLog.record("Library.loadChapters", it) }
+                }
             } finally {
                 _chaptersLoaded.value = true
             }
@@ -108,14 +125,11 @@ object Library {
 
     // ------------------------------------------------------------ lecture
 
-    private fun reindex() {
-        index.set(_entries.value.associateBy { it.manga.key })
-    }
-
     private fun updateEntries(transform: (List<LibraryEntry>) -> List<LibraryEntry>) {
         synchronized(entriesLock) {
-            _entries.update(transform)
-            reindex()
+            val next = transform(_entries.value)
+            index.set(next.associateBy { it.manga.key })
+            _entries.value = next
         }
     }
 
@@ -206,28 +220,48 @@ object Library {
     }
 
     /** Vérification lancée depuis un écran : elle va au bout même si on change d'écran entre-temps. */
-    suspend fun refreshFromScreen(): Int = scope.async { refreshAll() }.await()
+    suspend fun refreshFromScreen(): RefreshResult = scope.async { refreshAll() }.await()
 
-    suspend fun refreshAll(): Int = refreshMutex.withLock {
+    suspend fun refreshAll(): RefreshResult = refreshMutex.withLock {
         _refreshing.value = true
         val total = AtomicInteger(0)
+        val failed = AtomicInteger(0)
+        val missing = AtomicInteger(0)
+        val firstError = AtomicReference<String?>(null)
         try {
             chaptersLoadJob?.join() // sans les anciennes listes, les nouveaux chapitres passeraient inaperçus
+            TachiExtensions.awaitLoaded()
             coroutineScope {
                 _entries.value.groupBy { it.manga.sourceId }.map { (sourceId, list) ->
                     async {
-                        val source = SourceManager.get(sourceId) ?: return@async
+                        val source = SourceManager.get(sourceId)
+                        if (source == null) {
+                            missing.addAndGet(list.size)
+                            return@async
+                        }
+                        var sourceFailures = 0
+                        var firstSourceError: Throwable? = null
                         for (entry in list) {
                             try {
                                 val n = updateChapters(entry.manga.key, source.chapters(entry.manga.id))
                                 if (n > 0) total.addAndGet(n)
                             } catch (ce: CancellationException) {
                                 throw ce
-                            } catch (_: Exception) {
-                                // série suivante
+                            } catch (e: Exception) {
+                                failed.incrementAndGet()
+                                sourceFailures++
+                                if (firstSourceError == null) firstSourceError = e
+                                val msg = e.message ?: e.toString()
+                                if ("vérification Cloudflare" in msg) {
+                                    firstError.set(msg)
+                                } else {
+                                    firstError.compareAndSet(null, msg)
+                                }
                             }
                             delay(200L) // reste gentil avec les sites
                         }
+                        // Une seule entrée par source en échec pour ne pas saturer le journal de 64 Ko.
+                        firstSourceError?.let { CrashLog.record("Library.refresh ${source.name} ($sourceFailures échec(s))", it) }
                     }
                 }.awaitAll()
             }
@@ -238,7 +272,7 @@ object Library {
                 saveChapters()
             }
         }
-        total.get()
+        RefreshResult(total.get(), failed.get(), missing.get(), firstError.get())
     }
 
     // ---------------------------------------------------------- lecture
@@ -344,9 +378,13 @@ object Library {
     fun importJson(text: String): Int {
         val json = JSONObject(text)
         val imported = parseEntries(json)
-        val existing = index.get().keys
-        val added = imported.filter { it.manga.key !in existing }
-        updateEntries { it + added }
+        var addedCount = 0
+        updateEntries { current ->
+            val existing = current.mapTo(HashSet(current.size * 2)) { it.manga.key }
+            val added = imported.filter { it.manga.key !in existing }
+            addedCount = added.size
+            current + added
+        }
         val importedProgress = parseProgress(json)
         _progress.update { map ->
             val out = map.toMutableMap()
@@ -364,7 +402,7 @@ object Library {
         _mangas.update { parseMangas(json) + it }
         _entries.value.forEach { recomputeUnread(it.manga.key) }
         save()
-        return added.size
+        return addedCount
     }
 
     // ------------------------------------------------------- persistance
@@ -389,49 +427,95 @@ object Library {
             saveJob?.cancel()
             saveJob = scope.launch {
                 delay(delayMs)
-                val shouldWrite = synchronized(saveLock) {
-                    if (dirty) {
-                        dirty = false
-                        true
-                    } else {
-                        false
-                    }
-                }
-                if (shouldWrite) writeAtomic(file) { toJson().toString() }
+                writeLibraryIfDirty()
             }
         }
     }
 
+    private fun writeLibraryIfDirty() {
+        val shouldWrite = synchronized(saveLock) {
+            if (dirty) {
+                dirty = false
+                true
+            } else {
+                false
+            }
+        }
+        if (!shouldWrite) return
+        runCatching { writeAtomic(file) { toJson().toString() } }
+            .onFailure {
+                synchronized(saveLock) { dirty = true }
+                CrashLog.record("Library.save", it)
+            }
+    }
+
     /** Écrit immédiatement les changements en attente (appelé en quittant le lecteur ou l'appli). */
     fun flushSave() {
-        if (!::file.isInitialized) return
-        val shouldWrite = synchronized(saveLock) {
-            if (!dirty) return@synchronized false
-            dirty = false
-            saveJob?.cancel()
-            true
+        if (::file.isInitialized) {
+            val shouldWrite = synchronized(saveLock) {
+                if (!dirty) return@synchronized false
+                saveJob?.cancel()
+                true
+            }
+            if (shouldWrite) {
+                scope.launch { writeLibraryIfDirty() }
+            }
         }
-        if (shouldWrite) {
-            scope.launch { writeAtomic(file) { toJson().toString() } }
+        if (::chaptersFile.isInitialized) {
+            val shouldWriteChapters = synchronized(chaptersLock) {
+                if (chaptersPending) {
+                    chaptersPending = false
+                    chaptersDirty = true
+                }
+                if (!chaptersDirty) return@synchronized false
+                chaptersSaveJob?.cancel()
+                true
+            }
+            if (shouldWriteChapters) {
+                scope.launch { writeChaptersIfDirty() }
+            }
         }
     }
 
     private fun saveChapters() {
         if (!::chaptersFile.isInitialized) return
-        chaptersSaveJob?.cancel()
-        chaptersSaveJob = scope.launch {
-            delay(1000)
-            chaptersLoadJob?.join()
-            val obj = JSONObject()
-            val keys = index.get().keys
-            storedChapters.forEach { (k, list) ->
-                if (k in keys) {
-                    val arr = JSONArray()
-                    list.forEach { arr.put(chapterToJson(it)) }
-                    obj.put(k, arr)
-                }
+        synchronized(chaptersLock) {
+            chaptersDirty = true
+            chaptersSaveJob?.cancel()
+            chaptersSaveJob = scope.launch {
+                delay(1000)
+                writeChaptersIfDirty()
             }
-            writeAtomic(chaptersFile) { obj.toString() }
+        }
+    }
+
+    private suspend fun writeChaptersIfDirty() {
+        chaptersLoadJob?.join()
+        val shouldWrite = synchronized(chaptersLock) {
+            if (chaptersDirty) {
+                chaptersDirty = false
+                true
+            } else {
+                false
+            }
+        }
+        if (!shouldWrite) return
+        runCatching {
+            writeAtomic(chaptersFile) {
+                val obj = JSONObject()
+                val keys = index.get().keys
+                storedChapters.forEach { (k, list) ->
+                    if (k in keys) {
+                        val arr = JSONArray()
+                        list.forEach { arr.put(chapterToJson(it)) }
+                        obj.put(k, arr)
+                    }
+                }
+                obj.toString()
+            }
+        }.onFailure {
+            synchronized(chaptersLock) { chaptersDirty = true }
+            CrashLog.record("Library.saveChapters", it)
         }
     }
 
@@ -468,8 +552,9 @@ object Library {
 
     private fun load(json: JSONObject) {
         synchronized(entriesLock) {
-            _entries.value = parseEntries(json)
-            reindex()
+            val parsed = parseEntries(json)
+            index.set(parsed.associateBy { it.manga.key })
+            _entries.value = parsed
         }
         _progress.value = parseProgress(json)
         _mangas.value = parseMangas(json)

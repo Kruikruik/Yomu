@@ -48,10 +48,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.yomu.reader.data.CrashLog
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.model.Manga
 import com.yomu.reader.source.SourceManager
+import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.filterNotNull
@@ -73,9 +75,11 @@ class BrowseState : ViewModel() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, onOpenWeb: (String) -> Unit) {
-    val source = remember(sourceId) { SourceManager.get(sourceId) }
+    val installed by TachiExtensions.installed.collectAsState()
+    val extensionsLoaded by TachiExtensions.loaded.collectAsState()
+    val source = remember(sourceId, installed) { SourceManager.get(sourceId) }
     if (source == null) {
-        CenterMessage("Source introuvable", "Retour", onBack)
+        if (!extensionsLoaded) Loading() else CenterMessage("Source introuvable", "Retour", onBack)
         return
     }
 
@@ -112,6 +116,7 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            CrashLog.record("BrowseScreen $sourceId", e)
             error = e.message ?: e.toString()
         } finally {
             // Annulé par un changement d'onglet : c'est le nouveau chargement qui gère l'indicateur.
@@ -223,7 +228,12 @@ fun BrowseScreen(sourceId: String, onBack: () -> Unit, onOpen: (Manga) -> Unit, 
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (error != null) {
-                                        TextButton(onClick = { error = null }) { Text("Erreur — réessayer") }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            verificationUrl(error)?.let { url ->
+                                                TextButton(onClick = { onOpenWeb(url) }) { Text("Ouvrir le navigateur intégré") }
+                                            }
+                                            TextButton(onClick = { error = null }) { Text("Erreur — réessayer") }
+                                        }
                                     } else {
                                         CircularProgressIndicator()
                                     }

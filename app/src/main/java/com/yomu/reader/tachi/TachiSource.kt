@@ -11,12 +11,16 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
@@ -33,6 +37,7 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
     override val lang: String = tachi.lang
 
     private val http: HttpSource? = tachi as? HttpSource
+    internal val isHttp: Boolean get() = http != null
 
     /**
      * Les images passent par le client de l'extension (en-têtes, intercepteurs, déchiffrement…).
@@ -115,19 +120,44 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
     }
 
     /**
-     * Télécharge une image avec le client et les règles de l'extension.
+     * Télécharge une image de page avec le client et les règles de l'extension.
      * Ne lève que des IOException : dans un intercepteur, OkHttp relance toute autre erreur (par exemple
      * HttpException pour un 403 ou un 404) sur son propre thread, ce qui ferme l'appli.
      */
-    internal fun fetchImage(url: String): Response {
+    internal fun fetchImage(url: String, outerCall: Call): Response {
         val source = http ?: throw IOException("Cette extension ne fournit pas d'images HTTP")
         val known = synchronized(pagesByUrl) { pagesByUrl[url] }
         val page = known ?: Page(0, "", url)
         return try {
             guard {
                 runBlocking {
-                    if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
-                    source.getImage(page)
+                    val job = coroutineContext[Job]!!
+                    val onCancel: () -> Unit = { job.cancel() }
+                    TachiImageInterceptor.withCancelHook(outerCall, onCancel) {
+                        if (page.imageUrl.isNullOrBlank()) page.imageUrl = source.getImageUrl(page)
+                        source.getImage(page)
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Throwable) {
+            throw IOException(e.message ?: e.toString(), e)
+        }
+    }
+
+    /**
+     * Télécharge une couverture avec le client et les en-têtes de l'extension (sans déchiffrement de page).
+     * Ne lève que des IOException pour la même raison que [fetchImage].
+     */
+    internal fun fetchCover(url: HttpUrl, outerCall: Call): Response {
+        val source = http ?: throw IOException("Cette extension ne fournit pas d'images HTTP")
+        return try {
+            guard {
+                val req = Request.Builder().url(url).headers(source.headers).build()
+                val inner = source.client.newBuilder().cache(null).build().newCall(req)
+                TachiImageInterceptor.withCancelHook(outerCall, inner::cancel) {
+                    inner.execute()
                 }
             }
         } catch (e: IOException) {
@@ -180,6 +210,7 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
 
     companion object {
         const val ROUTE_HEADER = "X-Yomu-Tachi-Source"
+        const val COVER_HEADER = "X-Yomu-Tachi-Cover"
         fun sourceIdOf(tachiId: Long) = "tachi-$tachiId"
 
         fun statusLabel(status: Int): String? = when (status) {
@@ -195,15 +226,48 @@ class TachiSource(val tachi: CatalogueSource, val pkgName: String, memoDir: File
 }
 
 /**
- * Branché sur [com.yomu.reader.net.Http.client] : les images des sources Tachiyomi (lecteur,
- * téléchargements, couvertures) sont chargées par le client de l'extension.
+ * Branché sur [com.yomu.reader.net.Http.client] : les images des sources Tachiyomi (lecteur et
+ * couvertures) sont chargées par le client de l'extension, avec propagation des annulations.
  */
 object TachiImageInterceptor : Interceptor {
+    private val activeCancels = ConcurrentHashMap<Call, () -> Unit>()
+
+    internal fun cancelInner(outerCall: Call) {
+        activeCancels.remove(outerCall)?.invoke()
+    }
+
+    internal inline fun <T> withCancelHook(outerCall: Call, noinline onCancel: () -> Unit, block: () -> T): T {
+        activeCancels[outerCall] = onCancel
+        if (outerCall.isCanceled()) {
+            activeCancels.remove(outerCall, onCancel)
+            onCancel()
+            throw IOException("Canceled")
+        }
+        return try {
+            block()
+        } finally {
+            activeCancels.remove(outerCall, onCancel)
+        }
+    }
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val sourceId = request.header(TachiSource.ROUTE_HEADER) ?: return chain.proceed(request)
+        if (chain.call().isCanceled()) throw IOException("Canceled")
+        val isCover = request.header(TachiSource.COVER_HEADER) != null
         val source = TachiExtensions.tachiSource(sourceId)
-            ?: return chain.proceed(request.newBuilder().removeHeader(TachiSource.ROUTE_HEADER).build())
-        return source.fetchImage(request.url.toString())
+        if (source == null || (isCover && !source.isHttp)) {
+            return chain.proceed(
+                request.newBuilder()
+                    .removeHeader(TachiSource.ROUTE_HEADER)
+                    .removeHeader(TachiSource.COVER_HEADER)
+                    .build(),
+            )
+        }
+        return if (isCover) {
+            source.fetchCover(request.url, chain.call())
+        } else {
+            source.fetchImage(request.url.toString(), chain.call())
+        }
     }
 }

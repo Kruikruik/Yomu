@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.yomu.reader.data.CrashLog
 import com.yomu.reader.data.Library
 import com.yomu.reader.data.MangaCache
 import com.yomu.reader.data.Progress
@@ -74,10 +75,13 @@ import com.yomu.reader.model.Manga
 import com.yomu.reader.model.keyOf
 import com.yomu.reader.source.SourceManager
 import com.yomu.reader.source.langName
+import com.yomu.reader.tachi.TachiExtensions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -100,7 +104,9 @@ fun DetailsScreen(
     onOpenWeb: (String) -> Unit = {},
 ) {
     val key = keyOf(sourceId, mangaId)
-    val source = remember(sourceId) { SourceManager.get(sourceId) }
+    val installed by TachiExtensions.installed.collectAsState()
+    val extensionsLoaded by TachiExtensions.loaded.collectAsState()
+    val source = remember(sourceId, installed) { SourceManager.get(sourceId) }
     var manga by remember(key) { mutableStateOf(MangaCache.get(key) ?: Library.mangaFor(key)) }
     var chapters by remember(key) { mutableStateOf(Library.chaptersFor(key)) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -151,9 +157,10 @@ fun DetailsScreen(
         )
     }
 
-    LaunchedEffect(key, reload) {
+    val missingSource = source == null && extensionsLoaded
+    LaunchedEffect(key, reload, source, missingSource) {
         if (source == null) {
-            error = "Source introuvable"
+            error = if (missingSource) "Source introuvable" else null
             return@LaunchedEffect
         }
         // Sans isDetailed, une série sans description serait retéléchargée à chaque retour du lecteur.
@@ -172,9 +179,10 @@ fun DetailsScreen(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            CrashLog.record("DetailsScreen $sourceId", e)
             error = e.message ?: e.toString()
         } finally {
-            loading = false
+            if (currentCoroutineContext().isActive) loading = false
         }
     }
 
@@ -396,7 +404,7 @@ private fun Header(
 ) {
     Row(Modifier.padding(16.dp)) {
         AsyncImage(
-            model = manga.cover,
+            model = rememberCoverRequest(manga),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -518,7 +526,7 @@ private fun MigrateDialog(manga: Manga, onDismiss: () -> Unit, onMigrated: (Stri
                             ListItem(
                                 leadingContent = {
                                     AsyncImage(
-                                        model = m.cover,
+                                        model = rememberCoverRequest(m),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
